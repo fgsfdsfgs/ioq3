@@ -76,7 +76,7 @@ void IN_MLookUp( void ) {
 void IN_KeyDown( kbutton_t *b ) {
 	int		k;
 	char	*c;
-	
+
 	c = Cmd_Argv(1);
 	if ( c[0] ) {
 		k = atoi(c);
@@ -87,7 +87,7 @@ void IN_KeyDown( kbutton_t *b ) {
 	if ( k == b->down[0] || k == b->down[1] ) {
 		return;		// repeating key
 	}
-	
+
 	if ( !b->down[0] ) {
 		b->down[0] = k;
 	} else if ( !b->down[1] ) {
@@ -96,7 +96,7 @@ void IN_KeyDown( kbutton_t *b ) {
 		Com_Printf ("Three keys down for a button!\n");
 		return;
 	}
-	
+
 	if ( b->active ) {
 		return;		// still down
 	}
@@ -284,6 +284,308 @@ cvar_t	*cl_anglespeedkey;
 
 /*
 ================
+aim tracking assist + quickturn
+================
+*/
+
+#define ASSIST_RANGE	4096.0f
+#define ASSIST_AIM_Z	8.0f		// aim a little above the origin (chest)
+#define ASSIST_GAIN		8.0f		// strength 1.0 = 8 / second at cone centre
+#define ASSIST_MAX_RATE	60.0f		// never turn faster than this (deg/sec)
+#define ASSIST_STICK_CUT	0.7f		// full stick removes this much assist
+
+// On a remote server with sv_pure 1 the player's own aim assist and turn180
+// cvars are ignored and these fixed values are used instead.
+#define LOCKED_ANGLE		15.0f
+#define LOCKED_STRENGTH		0.5f
+#define LOCKED_RANGE		1200.0f
+#define LOCKED_TURN180_MS	200
+
+static qboolean CL_AimLocked( void ) {
+	return cl_connectedToPureServer && !com_sv_running->integer;
+}
+
+// A server can override the player's settings by putting these keys in its
+// serverinfo, e.g. "sets sv_aimAssist 0" in server.cfg:
+//   sv_aimAssist          0 = off, 1 = always, 2 = only while zoomed
+//   sv_aimAssistAngle     cone half-angle in degrees
+//   sv_aimAssistStrength  0 to 1
+//   sv_aimAssistRange     maximum target distance
+//   sv_turn180time        180 turn time in ms (0 = instant, -1 = turn180 disabled)
+// Keys the server does not set fall back to the pure-server values or the
+// player's own cvars.
+static qboolean CL_ServerValue( const char *key, float *out ) {
+	const char *s;
+
+	if ( clc.state != CA_ACTIVE ) {
+		return qfalse;
+	}
+	s = Info_ValueForKey( cl.gameState.stringData + cl.gameState.stringOffsets[CS_SERVERINFO], key );
+	if ( !s[0] ) {
+		return qfalse;
+	}
+	*out = atof( s );
+	return qtrue;
+}
+
+static cvar_t	*cl_turn180time;
+static float	turn180Remaining;
+static cvar_t	*cl_aimAssist;
+static cvar_t	*cl_aimAssistAngle;
+static cvar_t	*cl_aimAssistStrength;
+static cvar_t	*cl_aimAssistRange;
+
+static int CL_Turn180Time( void ) {
+	int ms = cl_turn180time->integer;
+	float v;
+
+	if ( CL_AimLocked() && ms < LOCKED_TURN180_MS ) {
+		ms = LOCKED_TURN180_MS;
+	}
+	if ( CL_ServerValue( "sv_turn180time", &v ) ) {
+		ms = (int)v;
+	}
+	return ms;
+}
+
+static void IN_Turn180_f( void ) {
+	if ( CL_Turn180Time() < 0 ) {
+		Com_Printf( "turn180 is disabled by this server.\n" );
+		return;
+	}
+	if ( turn180Remaining > 0 ) {
+		return;
+	}
+	if ( CL_Turn180Time() <= 0 ) {
+		cl.viewangles[YAW] += 180;
+		return;
+	}
+	turn180Remaining = 180;
+}
+
+static void CL_Turn180Step( void ) {
+	float step;
+
+	if ( turn180Remaining <= 0 ) {
+		return;
+	}
+	if ( CL_Turn180Time() <= 0 ) {
+		step = turn180Remaining;
+	} else {
+		step = 180.0f * cls.frametime / CL_Turn180Time();
+	}
+	if ( step > turn180Remaining ) {
+		step = turn180Remaining;
+	}
+	cl.viewangles[YAW] += step;
+	turn180Remaining -= step;
+}
+
+static void CL_AimAssistOrigin( const entityState_t *es, vec3_t out ) {
+	int dt;
+
+	VectorCopy( es->pos.trBase, out );
+	if ( es->pos.trType == TR_LINEAR || es->pos.trType == TR_LINEAR_STOP ) {
+		dt = cl.serverTime - es->pos.trTime;
+		if ( dt < 0 ) {
+			dt = 0;
+		}
+		if ( dt > 250 ) {
+			dt = 250;
+		}
+		if ( es->pos.trType == TR_LINEAR_STOP && dt > es->pos.trDuration ) {
+			dt = es->pos.trDuration;
+		}
+		VectorMA( out, dt * 0.001f, es->pos.trDelta, out );
+	}
+}
+
+extern qboolean in_kbmActive;
+
+static void CL_AimAssistUpdate( void ) {
+	const playerState_t	*ps;
+	const entityState_t	*es;
+	trace_t		tr;
+	vec3_t		eye, aim, dir, bestDir, fwd, viewAngles, tgtAngles;
+	float		cone, minDot, bestDot, dot, dist, ang, weight, dt, t;
+	float		range, bestDist, falloff, sv;
+	float		stick, stickY, yawErr, pitchErr, stepYaw, stepPitch, total, maxStep, strength;
+	int			i, mode;
+	qboolean	teamplay, found, locked;
+	const char	*info;
+
+	mode = cl_aimAssist->integer;
+	if ( CL_ServerValue( "sv_aimAssist", &sv ) ) {
+		mode = (int)sv;
+	}
+	if ( mode <= 0 ) {
+		return;
+	}
+	if ( in_kbmActive || cl.mouseDx[0] || cl.mouseDx[1] || cl.mouseDy[0] || cl.mouseDy[1] ) {
+		return;
+	}
+	if ( clc.state != CA_ACTIVE || !cl.snap.valid || clc.demoplaying || cl_paused->integer ) {
+		return;
+	}
+	ps = &cl.snap.ps;
+	if ( ps->pm_type != PM_NORMAL || ps->stats[STAT_HEALTH] <= 0 || ( ps->pm_flags & PMF_FOLLOW ) ) {
+		return;
+	}
+	if ( mode == 2 && cl.cgameSensitivity >= 0.999f ) {
+		return;
+	}
+
+	locked = CL_AimLocked();
+	strength = locked ? LOCKED_STRENGTH : cl_aimAssistStrength->value;
+	cone = locked ? LOCKED_ANGLE : cl_aimAssistAngle->value;
+	CL_ServerValue( "sv_aimAssistStrength", &strength );
+	CL_ServerValue( "sv_aimAssistAngle", &cone );
+	if ( strength <= 0.0f || cone <= 0.0f ) {
+		return;
+	}
+	if ( strength > 1.0f ) {
+		strength = 1.0f;
+	}
+	if ( cone > 45.0f ) {
+		cone = 45.0f;
+	}
+	minDot = cos( DEG2RAD( cone ) );
+
+	range = locked ? LOCKED_RANGE : cl_aimAssistRange->value;
+	CL_ServerValue( "sv_aimAssistRange", &range );
+	if ( range < 128.0f ) {
+		range = 128.0f;
+	}
+	if ( range > ASSIST_RANGE ) {
+		range = ASSIST_RANGE;
+	}
+	bestDist = 0.0f;
+
+	dt = cls.frametime * 0.001f;
+	if ( dt <= 0.0f ) {
+		return;
+	}
+	if ( dt > 0.05f ) {
+		dt = 0.05f;
+	}
+
+	t = ( cl.serverTime - cl.snap.serverTime ) * 0.001f;
+	if ( t < 0.0f ) {
+		t = 0.0f;
+	}
+	if ( t > 0.25f ) {
+		t = 0.25f;
+	}
+	VectorMA( ps->origin, t, ps->velocity, eye );
+	eye[2] += ps->viewheight;
+
+	for ( i = 0; i < 3; i++ ) {
+		viewAngles[i] = cl.viewangles[i] + SHORT2ANGLE( ps->delta_angles[i] );
+	}
+	AngleVectors( viewAngles, fwd, NULL, NULL );
+
+	info = cl.gameState.stringData + cl.gameState.stringOffsets[CS_SERVERINFO];
+	teamplay = ( atoi( Info_ValueForKey( info, "g_gametype" ) ) >= GT_TEAM );
+
+	found = qfalse;
+	bestDot = minDot;
+	for ( i = 0; i < cl.snap.numEntities; i++ ) {
+		es = &cl.parseEntities[ ( cl.snap.parseEntitiesNum + i ) & ( MAX_PARSE_ENTITIES - 1 ) ];
+
+		if ( es->eType != ET_PLAYER || es->number >= MAX_CLIENTS ||
+			es->number == ps->clientNum || ( es->eFlags & EF_DEAD ) ) {
+			continue;
+		}
+		if ( teamplay ) {
+			info = cl.gameState.stringData + cl.gameState.stringOffsets[CS_PLAYERS + es->number];
+			if ( atoi( Info_ValueForKey( info, "t" ) ) == ps->persistant[PERS_TEAM] ) {
+				continue;
+			}
+		}
+
+		CL_AimAssistOrigin( es, aim );
+		aim[2] += ASSIST_AIM_Z;
+
+		VectorSubtract( aim, eye, dir );
+		dist = VectorNormalize( dir );
+		if ( dist < 32.0f || dist > range ) {
+			continue;
+		}
+		dot = DotProduct( dir, fwd );
+		if ( dot < bestDot ) {
+			continue;
+		}
+
+		CM_BoxTrace( &tr, eye, aim, vec3_origin, vec3_origin, 0, CONTENTS_SOLID, qfalse );
+		if ( tr.fraction < 1.0f ) {
+			continue;
+		}
+
+		bestDot = dot;
+		bestDist = dist;
+		VectorCopy( dir, bestDir );
+		found = qtrue;
+	}
+	if ( !found ) {
+		return;
+	}
+
+	if ( bestDot > 1.0f ) {
+		bestDot = 1.0f;
+	}
+	ang = acos( bestDot ) * ( 180.0f / M_PI );
+	float normalizedAng = ang / cone;
+	weight = 1.0f - (normalizedAng * normalizedAng);
+	if ( weight <= 0.0f ) {
+		return;
+	}
+
+	stick = fabs( (float)cl.joystickAxis[j_yaw_axis->integer] );
+	stickY = fabs( (float)cl.joystickAxis[j_pitch_axis->integer] );
+	if ( stickY > stick ) {
+		stick = stickY;
+	}
+	stick /= 32767.0f;
+	if ( stick > 1.0f ) {
+		stick = 1.0f;
+	}
+	weight *= 1.0f - ASSIST_STICK_CUT * stick;
+
+	// full assist out to half of cl_aimAssistRange, fading to nothing at the range limit
+	falloff = 1.0f - ( bestDist - range * 0.5f ) / ( range * 0.5f );
+	if ( falloff > 1.0f ) {
+		falloff = 1.0f;
+	}
+	if ( falloff <= 0.0f ) {
+		return;
+	}
+	weight *= falloff;
+
+	t = strength * ASSIST_GAIN * weight * dt;
+	if ( t > 1.0f ) {
+		t = 1.0f;
+	}
+
+	vectoangles( bestDir, tgtAngles );
+	yawErr = AngleSubtract( tgtAngles[YAW], viewAngles[YAW] );
+	pitchErr = AngleSubtract( tgtAngles[PITCH], viewAngles[PITCH] );
+
+	stepYaw = yawErr * t;
+	stepPitch = pitchErr * t;
+
+	maxStep = ASSIST_MAX_RATE * dt;
+	total = sqrt( stepYaw * stepYaw + stepPitch * stepPitch );
+	if ( total > maxStep ) {
+		stepYaw *= maxStep / total;
+		stepPitch *= maxStep / total;
+	}
+
+	cl.viewangles[YAW] += stepYaw;
+	cl.viewangles[PITCH] += stepPitch;
+}
+
+/*
+================
 CL_AdjustAngles
 
 Moves the local angle positions
@@ -291,7 +593,7 @@ Moves the local angle positions
 */
 void CL_AdjustAngles( void ) {
 	float	speed;
-	
+
 	if ( in_speed.active ) {
 		speed = 0.001 * cls.frametime * cl_anglespeedkey->value;
 	} else {
@@ -448,27 +750,27 @@ void CL_MouseMove(usercmd_t *cmd)
 		mx = cl.mouseDx[cl.mouseIndex];
 		my = cl.mouseDy[cl.mouseIndex];
 	}
-	
+
 	cl.mouseIndex ^= 1;
 	cl.mouseDx[cl.mouseIndex] = 0;
 	cl.mouseDy[cl.mouseIndex] = 0;
 
 	if (mx == 0.0f && my == 0.0f)
 		return;
-	
+
 	if (cl_mouseAccel->value != 0.0f)
 	{
 		if(cl_mouseAccelStyle->integer == 0)
 		{
 			float accelSensitivity;
 			float rate;
-			
+
 			rate = sqrt(mx * mx + my * my) / (float) frame_msec;
 
 			accelSensitivity = cl_sensitivity->value + rate * cl_mouseAccel->value;
 			mx *= accelSensitivity;
 			my *= accelSensitivity;
-			
+
 			if(cl_showMouseRate->integer)
 				Com_Printf("rate: %f, accelSensitivity: %f\n", rate, accelSensitivity);
 		}
@@ -529,7 +831,7 @@ void CL_CmdButtons( usercmd_t *cmd ) {
 	// figure button bits
 	// send a button bit even if the key was pressed and released in
 	// less than a frame
-	//	
+	//
 	for (i = 0 ; i < 15 ; i++) {
 		if ( in_buttons[i].active || in_buttons[i].wasPressed ) {
 			cmd->buttons |= 1 << i;
@@ -583,7 +885,7 @@ usercmd_t CL_CreateCmd( void ) {
 
 	// keyboard angle adjustment
 	CL_AdjustAngles ();
-	
+
 	Com_Memset( &cmd, 0, sizeof( cmd ) );
 
 	CL_CmdButtons( &cmd );
@@ -592,6 +894,9 @@ usercmd_t CL_CreateCmd( void ) {
 	CL_KeyMove( &cmd );
 
 	// get basic movement from mouse
+	CL_Turn180Step();
+	CL_AimAssistUpdate();
+
 	CL_MouseMove( &cmd );
 
 	// get basic movement from joystick
@@ -602,7 +907,7 @@ usercmd_t CL_CreateCmd( void ) {
 		cl.viewangles[PITCH] = oldAngles[PITCH] + 90;
 	} else if ( oldAngles[PITCH] - cl.viewangles[PITCH] > 90 ) {
 		cl.viewangles[PITCH] = oldAngles[PITCH] - 90;
-	} 
+	}
 
 	// store out the final values
 	CL_FinishMove( &cmd );
@@ -686,8 +991,8 @@ qboolean CL_ReadyToSendPacket( void ) {
 
 	// if we don't have a valid gamestate yet, only send
 	// one packet a second
-	if ( clc.state != CA_ACTIVE && 
-		clc.state != CA_PRIMED && 
+	if ( clc.state != CA_ACTIVE &&
+		clc.state != CA_PRIMED &&
 		!*clc.downloadTempName &&
 		cls.realtime - clc.lastPacketSentTime < 1000 ) {
 		return qfalse;
@@ -891,7 +1196,7 @@ void CL_WritePacket( void ) {
 		Com_Printf( "%i ", buf.cursize );
 	}
 
-	CL_Netchan_Transmit (&clc.netchan, &buf);	
+	CL_Netchan_Transmit (&clc.netchan, &buf);
 }
 
 /*
@@ -997,6 +1302,13 @@ void CL_InitInput( void ) {
 	Cmd_AddCommand ("+voiprecord", IN_VoipRecordDown);
 	Cmd_AddCommand ("-voiprecord", IN_VoipRecordUp);
 #endif
+
+	Cmd_AddCommand ("turn180", IN_Turn180_f);
+	cl_turn180time = Cvar_Get ("cl_turn180time", "150", CVAR_ARCHIVE);
+	cl_aimAssist = Cvar_Get ("cl_aimAssist", "0", CVAR_ARCHIVE);
+	cl_aimAssistAngle = Cvar_Get ("cl_aimAssistAngle", "15", CVAR_ARCHIVE);
+	cl_aimAssistStrength = Cvar_Get ("cl_aimAssistStrength", "0.5", CVAR_ARCHIVE);
+	cl_aimAssistRange = Cvar_Get ("cl_aimAssistRange", "1550", CVAR_ARCHIVE);
 
 	cl_nodelta = Cvar_Get ("cl_nodelta", "0", 0);
 	cl_debugMove = Cvar_Get ("cl_debugMove", "0", 0);

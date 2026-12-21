@@ -1,8 +1,13 @@
-build
+build/
 Makefile.local
 *.swp
 *tags
 *~
+ioquake3nx.elf
+ioquake3nx.nacp
+ioquake3nx.nro
+ioquake3nx.nso
+ioquake3nx.pfs0
 
 # OS X
 ####################

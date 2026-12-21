@@ -1008,7 +1008,7 @@ CM_PatchCollideFromGrid
 static void CM_PatchCollideFromGrid( cGrid_t *grid, patchCollide_t *pf ) {
 	int				i, j;
 	float			*p1, *p2, *p3;
-	int				gridPlanes[MAX_GRID_SIZE][MAX_GRID_SIZE][2];
+	static int		gridPlanes[MAX_GRID_SIZE][MAX_GRID_SIZE][2];	// ~130KB
 	facet_t			*facet;
 	int				borders[4];
 	int				noAdjust[4];
@@ -1175,7 +1175,7 @@ Points is packed as concatenated rows.
 */
 struct patchCollide_s	*CM_GeneratePatchCollide( int width, int height, vec3_t *points ) {
 	patchCollide_t	*pf;
-	cGrid_t			grid;
+	static cGrid_t	grid;	// ~200KB, too big for a 1MB console stack
 	int				i, j;
 
 	if ( width <= 2 || height <= 2 || !points ) {

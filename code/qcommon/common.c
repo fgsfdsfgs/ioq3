@@ -37,9 +37,16 @@ int demo_protocols[] =
 #define MAX_NUM_ARGVS	50
 
 #define MIN_DEDICATED_COMHUNKMEGS 1
+#ifdef __SWITCH__
+// the minimum is raised too, as existing q3config.cfg files contain "128"
+#define MIN_COMHUNKMEGS		256
+#define DEF_COMHUNKMEGS 	256
+#define DEF_COMZONEMEGS		48
+#else
 #define MIN_COMHUNKMEGS		56
 #define DEF_COMHUNKMEGS 	128
 #define DEF_COMZONEMEGS		24
+#endif
 #define DEF_COMHUNKMEGS_S	XSTRING(DEF_COMHUNKMEGS)
 #define DEF_COMZONEMEGS_S	XSTRING(DEF_COMZONEMEGS)
 
@@ -2749,7 +2756,12 @@ void Com_Init( char *commandLine ) {
 	com_maxfps = Cvar_Get ("com_maxfps", "85", CVAR_ARCHIVE);
 	com_blood = Cvar_Get ("com_blood", "1", CVAR_ARCHIVE);
 
+#ifdef __SWITCH__
+	// unbuffered log, so baseq3/qconsole.log survives a crash
+	com_logfile = Cvar_Get ("logfile", "2", CVAR_TEMP );
+#else
 	com_logfile = Cvar_Get ("logfile", "0", CVAR_TEMP );
+#endif
 
 	com_timescale = Cvar_Get ("timescale", "1", CVAR_CHEAT | CVAR_SYSTEMINFO );
 	com_fixedtime = Cvar_Get ("fixedtime", "0", CVAR_CHEAT);

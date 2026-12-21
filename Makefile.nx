@@ -32,7 +32,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 #---------------------------------------------------------------------------------
 APP_TITLE	:=	ioquake3-nx
 APP_AUTHOR	:=	fgsfds
-APP_VERSION	:=	0.3.0
+APP_VERSION	:=	0.3.1-mapfix
 
 TARGET		:=	ioquake3nx
 BUILD		:=	build
@@ -294,7 +294,7 @@ endef
 VERSION		:=	1.36
 DATA		:=	data
 INCLUDES	:=	
-DEFINES		+=	-DUSE_CURL -DUSE_CODEC_VORBIS -DPRODUCT_VERSION=\"$(VERSION)\" -DARCH_STRING=\"aarch64\" \
+DEFINES		+=	-DNDEBUG -DUSE_CURL -DUSE_CODEC_VORBIS -DPRODUCT_VERSION=\"$(VERSION)\" -DARCH_STRING=\"aarch64\" \
 				-DBOTLIB -DNO_VM_COMPILED -DUSE_OPENAL
 EXEFS_SRC	:=	exefs_src
 #ROMFS	:=	romfs
@@ -304,20 +304,33 @@ EXEFS_SRC	:=	exefs_src
 #---------------------------------------------------------------------------------
 ARCH	:=	-march=armv8-a -mtune=cortex-a57 -mtp=soft -fPIE -mcpu=cortex-a57+crc+fp+simd
 
-CFLAGS	:=	-g -O3 -ffast-math -fno-strict-aliasing -fomit-frame-pointer -ffunction-sections \
+CFLAGS	:=	-g -std=gnu11 -O3 -ffast-math -fno-strict-aliasing -fomit-frame-pointer -ffunction-sections \
 			$(ARCH) $(DEFINES)
 
 CFLAGS	+=	$(INCLUDE) -D__SWITCH__
 
 CFLAGS	+=	-I$(DEVKITPRO)/portlibs/switch/include/SDL2
 
-CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
+CXXFLAGS	:= $(filter-out -std=gnu11,$(CFLAGS)) -fno-rtti -fno-exceptions -std=gnu++11
 
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
 LIBS	:=	-lopenal -lSDL2main -lSDL2 -lEGL -lglapi -ldrm_nouveau \
 		-lvorbisfile -lvorbis -logg -ljpeg -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lnx -lm -lstdc++
+
+# Exit-crash diagnostic build: make -f Makefile.nx NX_EXIT_LOG=1 (run clean first).
+# Wraps the shutdown calls and mirrors the console to sdmc:/OpenArenaNX_exit.log.
+ifeq ($(NX_EXIT_LOG),1)
+SOURCEFILES	+=	code/sys/sys_exitlog_nx.c
+EXITLOG_WRAPS	:=	Sys_Print Com_Frame appletMainLoop Cbuf_ExecuteText Sys_Quit \\
+			SV_Shutdown CL_Shutdown FS_Shutdown CL_cURL_Shutdown S_DisableSounds \\
+			CL_ShutdownCGame CL_ShutdownUI GLimp_Shutdown IN_Shutdown hidStopSixAxisSensor \\
+			Hunk_Clear CM_ClearMap S_Shutdown S_CodecShutdown alcDestroyContext alcCloseDevice \\
+			CL_ShutdownInput Con_Shutdown CON_Shutdown SDL_Quit SDL_QuitSubSystem \\
+			NET_Shutdown Sys_PlatformExit socketExit appletUnlockExit exit
+LDFLAGS	+=	$(foreach f,$(EXITLOG_WRAPS),-Wl,--wrap=$(f))
+endif
 
 #---------------------------------------------------------------------------------
 # list of directories containing libraries, this must be the top level containing

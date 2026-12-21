@@ -1,3 +1,81 @@
+# ioquake3nx: Quake 3 Arena for Nintendo Switch
+
+A Nintendo Switch port of ioquake3 with controller improvements, aim assist and crash fixes. You need your own copy of Quake 3 Arena's game files (`pak0.pk3` from the Steam version works).
+
+## Install
+
+1. On your SD card, create the folder `sd:/switch/quake3`.
+2. Copy `ioquake3nx.nro` into that folder.
+3. Copy your `baseq3` folder (containing `pak0.pk3`) into the same folder.
+4. Launch it from the Homebrew Menu, or from a forwarder.
+
+```
+sd:/switch/quake3/
+├── ioquake3nx.nro
+└── baseq3/
+    ├── pak0.pk3
+    └── ...
+```
+
+## What's new in this fork
+
+- **Aim assist:** a gentle pull toward enemies near your crosshair. Off by default, with a toggle you can bind.
+- **180° turn:** a `turn180` command that spins you around smoothly.
+- **Joy-Con side buttons:** SL and SR work as bindable buttons (detached Joy-Cons only).
+- **Straighter walking:** the left stick snaps to straight lines, so you stop drifting off ledges.
+- **Automatic resolution:** 720p handheld, 1080p docked.
+- **Crash fixes:** no more error when quitting after using the on-screen keyboard, plus a crash on q3tourney2.
+- **Upstream fixes:** security, stability and rendering fixes from ioquake3.
+
+## New settings (cvars)
+
+Set these in the console or in `autoexec.cfg`.
+
+| Cvar | Default | What it does |
+|---|---|---|
+| `cl_aimAssist` | `0` | `0` off, `1` always, `2` only while zoomed |
+| `cl_aimAssistAngle` | `15` | How wide the aim assist cone is, in degrees (max 45) |
+| `cl_aimAssistStrength` | `0.5` | How hard it pulls, from 0 to 1 |
+| `cl_aimAssistRange` | `1550` | How far away it works (128 to 4096). Strength begins to fall off at half this distance |
+| `cl_turn180time` | `150` | How long the 180° turn takes in ms (`0` = instant) |
+| `in_joystickSnap` | `15` | How strongly the left stick snaps to straight lines in degrees (`0` = off) |
+
+On servers with `sv_pure 1`, aim assist and the 180° turn ignore the settings above and use fixed values instead: 15° cone, 0.5 strength, 1200 range, and a turn time of at least 200 ms. Your own settings apply everywhere else, including servers with `sv_pure 0`.
+
+### For server admins
+
+Servers can override these settings for players using this build by adding keys to the serverinfo, for example in `server.cfg`:
+
+```
+sets sv_aimAssist 0           // 0 off, 1 always, 2 only while zoomed
+sets sv_aimAssistAngle 10
+sets sv_aimAssistStrength 0.3
+sets sv_aimAssistRange 800
+sets sv_turn180time -1        // -1 disables turn180, 0 is instant, otherwise ms
+```
+
+Any key you leave out falls back to the defaults above. Other clients ignore these keys.
+
+## Recommended autoexec
+
+Save this as `autoexec.cfg` inside `sd:/switch/quake3/baseq3/`. It runs every time the game starts.
+
+```
+// aim assist starts off; AUX16 (right Joy-Con SR) toggles it
+set cl_aimAssist 0
+set aa_tog "vstr aa_on"
+seta aa_on "set cl_aimAssist 1; echo aim assist enabled; set aa_tog vstr aa_off"
+seta aa_off "set cl_aimAssist 0; echo aim assist disabled; set aa_tog vstr aa_on"
+bind AUX16 "vstr aa_tog"
+
+// AUX15 (right Joy-Con SL) turns you around
+bind AUX15 turn180
+```
+
+Side buttons are named `AUX13` (left SL), `AUX14` (left SR), `AUX15` (right SL) and `AUX16` (right SR). Change the binds to whichever you prefer.
+
+---
+
                    ,---------------------------------------.
                    |   _                     _       ____  |
                    |  (_)___  __ _ _  _ __ _| |_____|__ /  |

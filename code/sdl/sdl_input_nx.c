@@ -53,13 +53,26 @@ static cvar_t *in_gyromouse_pitch_ui = NULL; // Negative values invert (in-menu)
 static cvar_t *in_gyromouse_yaw_ui   = NULL; // Negative values invert (in-menu)
 static cvar_t *in_gyromouse_yaw_axis     = NULL; // 0 = .y is yaw, 1 = .z is yaw
 static cvar_t *in_gyromouse_debug    = NULL;
-static u32 sixAxisSensorHandles[4];
-static SixAxisSensorValues sixaxis;
+static HidSixAxisSensorHandle sixAxisSensorHandles[4];
+static PadState gyroPad;
+
+// true while keyboard/mouse was the last input used; read by the aim assist
+qboolean in_kbmActive = qfalse;
 
 static cvar_t *in_joystick          = NULL;
 static cvar_t *in_joystickThreshold = NULL;
 static cvar_t *in_joystickNo        = NULL;
 static cvar_t *in_joystickUseAnalog = NULL;
+static cvar_t *in_joystickSnap      = NULL;
+
+// SL/SR aren't exposed by the SDL gamepad layer, so read them from libnx directly
+static PadState sidePad;
+static const struct { u64 mask; int key; } sideButtons[] = {
+	{ HidNpadButton_LeftSL,  K_AUX1 + 12 },
+	{ HidNpadButton_LeftSR,  K_AUX1 + 13 },
+	{ HidNpadButton_RightSL, K_AUX1 + 14 },
+	{ HidNpadButton_RightSR, K_AUX1 + 15 },
+};
 
 static int vidRestartTime = 0;
 
@@ -461,8 +474,9 @@ IN_InitKeyMaps
 */
 static void IN_InitKeys( void )
 {
-	SDL_StartTextInput( );
-
+	// Not calling SDL_StartTextInput() here: on Switch SDL answers it by launching a
+	// hidden inline swkbd applet that stays alive until SDL_Quit, next to the swkbd
+	// that IN_SwitchKeyboard opens on demand. The L-button keyboard is the only one used.
 	int i;
 	for (i = 0; i < K_LAST_KEY; i++)
 		keyboardShiftMap[i] = i;
@@ -685,6 +699,49 @@ static qboolean KeyToAxisAndSign(int keynum, int *outAxis, int *outSign)
 	return *outSign != 0;
 }
 
+static void IN_ProcessLeftStick( int rawX, int rawY, int *outX, int *outY )
+{
+	const float dead = Com_Clamp( 0.0f, 0.9f, in_joystickThreshold->value );
+	const float snap = Com_Clamp( 0.0f, 22.5f, in_joystickSnap->value ) * ( M_PI / 180.0f );
+	float v[2] = { rawX / 32767.0f, rawY / 32767.0f };
+	float len = sqrtf( v[0] * v[0] + v[1] * v[1] );
+	float out[2], scaled, cMaj, cMnr, phi;
+	int maj, mnr;
+
+	*outX = *outY = 0;
+
+	if ( len <= dead )
+		return;
+
+	scaled = ( ( len > 1.0f ? 1.0f : len ) - dead ) / ( 1.0f - dead );
+	v[0] /= len;
+	v[1] /= len;
+
+	maj = ( fabsf( v[0] ) >= fabsf( v[1] ) ) ? 0 : 1;
+	mnr = 1 - maj;
+	cMaj = fabsf( v[maj] );
+	cMnr = fabsf( v[mnr] );
+	phi = atan2f( cMnr, cMaj );
+
+	if ( snap > 0.0f && phi < 2.0f * snap )
+	{
+		// fully snapped inside 'snap', blending back to the real angle by 2 * 'snap'
+		float t = ( phi <= snap ) ? 0.0f : ( phi - snap ) / snap;
+		float nMaj = 1.0f - t + t * cMaj;
+		float nMnr = t * cMnr;
+		float nLen = sqrtf( nMaj * nMaj + nMnr * nMnr );
+
+		cMaj = nMaj / nLen;
+		cMnr = nMnr / nLen;
+	}
+
+	out[maj] = ( v[maj] < 0.0f ? -cMaj : cMaj ) * scaled;
+	out[mnr] = ( v[mnr] < 0.0f ? -cMnr : cMnr ) * scaled;
+
+	*outX = (int)( 32767.0f * out[0] );
+	*outY = (int)( 32767.0f * out[1] );
+}
+
 /*
 ===============
 IN_GamepadMove
@@ -697,7 +754,15 @@ static void IN_GamepadMove( void )
 	qboolean translatedAxesSet[MAX_JOYSTICK_AXIS];
 	qboolean changed[SDL_CONTROLLER_BUTTON_MAX] = { qfalse };
 
+	int leftStick[2] = { 0, 0 };
+	qboolean menuActive = ( clc.state == CA_DISCONNECTED || clc.state == CA_CINEMATIC || ( Key_GetCatcher( ) & KEYCATCH_UI ) );
+
 	SDL_GameControllerUpdate();
+
+	if ( !menuActive )
+		IN_ProcessLeftStick( SDL_GameControllerGetAxis( gamepad, SDL_CONTROLLER_AXIS_LEFTX ),
+							 SDL_GameControllerGetAxis( gamepad, SDL_CONTROLLER_AXIS_LEFTY ),
+							 &leftStick[0], &leftStick[1] );
 
 	// check buttons
 	for (i = 0; i < SDL_CONTROLLER_BUTTON_MAX; i++)
@@ -705,6 +770,7 @@ static void IN_GamepadMove( void )
 		qboolean pressed = SDL_GameControllerGetButton(gamepad, SDL_CONTROLLER_BUTTON_A + i);
 		if (pressed != stick_state.buttons[i])
 		{
+			in_kbmActive = qfalse;
 			Com_QueueEvent(in_eventTime, SE_KEY, K_PAD0_A + i, pressed, 0, NULL);
 			stick_state.buttons[i] = pressed;
 			changed[i] = qtrue;
@@ -728,13 +794,20 @@ static void IN_GamepadMove( void )
 		int axis = SDL_GameControllerGetAxis(gamepad, SDL_CONTROLLER_AXIS_LEFTX + i);
 		int oldAxis = stick_state.oldaaxes[i];
 
-		// Smoothly ramp from dead zone to maximum value
-		float f = ((float)abs(axis) / 32767.0f - in_joystickThreshold->value) / (1.0f - in_joystickThreshold->value);
+		if ( i < 2 && !menuActive )
+		{
+			axis = leftStick[i];
+		}
+		else
+		{
+			// Smoothly ramp from dead zone to maximum value
+			float f = ((float)abs(axis) / 32767.0f - in_joystickThreshold->value) / (1.0f - in_joystickThreshold->value);
 
-		if (f < 0.0f)
-			f = 0.0f;
+			if (f < 0.0f)
+				f = 0.0f;
 
-		axis = (int)(32767 * ((axis < 0) ? -f : f));
+			axis = (int)(32767 * ((axis < 0) ? -f : f));
+		}
 
 		if (axis != oldAxis)
 		{
@@ -744,6 +817,10 @@ static void IN_GamepadMove( void )
 			qboolean posAnalog = qfalse, negAnalog = qfalse;
 			int negKey = negMap[i];
 			int posKey = posMap[i];
+
+			// the dead zone is already applied, so this is real stick/trigger input
+			if (axis)
+				in_kbmActive = qfalse;
 
 			if (in_joystickUseAnalog->integer)
 			{
@@ -1111,6 +1188,7 @@ static void IN_ProcessEvents( void )
 		switch( e.type )
 		{
 			case SDL_KEYDOWN:
+				in_kbmActive = qtrue;
 				if ( e.key.repeat && Key_GetCatcher( ) == 0 )
 					break;
 
@@ -1196,6 +1274,9 @@ static void IN_ProcessEvents( void )
 				break;
 
 			case SDL_MOUSEMOTION:
+				// touchscreen taps are reported as mouse events too; they don't count
+				if( e.motion.which != SDL_TOUCH_MOUSEID && ( e.motion.xrel || e.motion.yrel ) )
+					in_kbmActive = qtrue;
 				if( mouseActive )
 				{
 					if( !e.motion.xrel && !e.motion.yrel )
@@ -1208,6 +1289,8 @@ static void IN_ProcessEvents( void )
 			case SDL_MOUSEBUTTONUP:
 				{
 					int b;
+					if( e.button.which != SDL_TOUCH_MOUSEID )
+						in_kbmActive = qtrue;
 					switch( e.button.button )
 					{
 						case SDL_BUTTON_LEFT:   b = K_MOUSE1;     break;
@@ -1223,6 +1306,8 @@ static void IN_ProcessEvents( void )
 				break;
 
 			case SDL_MOUSEWHEEL:
+				if( e.wheel.which != SDL_TOUCH_MOUSEID )
+					in_kbmActive = qtrue;
 				if( e.wheel.y > 0 )
 				{
 					Com_QueueEvent( in_eventTime, SE_KEY, K_MWHEELUP, qtrue, 0, NULL );
@@ -1299,9 +1384,10 @@ IN_InitGyro
 */
 void IN_InitGyro( void )
 {
-  hidGetSixAxisSensorHandles(&sixAxisSensorHandles[0], 2, CONTROLLER_PLAYER_1, TYPE_JOYCON_PAIR);
-  hidGetSixAxisSensorHandles(&sixAxisSensorHandles[2], 1, CONTROLLER_PLAYER_1, TYPE_PROCONTROLLER);
-  hidGetSixAxisSensorHandles(&sixAxisSensorHandles[3], 1, CONTROLLER_HANDHELD, TYPE_HANDHELD);
+  padInitializeDefault(&gyroPad);
+  hidGetSixAxisSensorHandles(&sixAxisSensorHandles[0], 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
+  hidGetSixAxisSensorHandles(&sixAxisSensorHandles[2], 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey);
+  hidGetSixAxisSensorHandles(&sixAxisSensorHandles[3], 1, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
   hidStartSixAxisSensor(sixAxisSensorHandles[0]);
   hidStartSixAxisSensor(sixAxisSensorHandles[1]);
   hidStartSixAxisSensor(sixAxisSensorHandles[2]);
@@ -1317,22 +1403,37 @@ IN_ProcessGyro
 void IN_ProcessGyro( void )
 {
   if( in_gyromouse->integer ) {
-    hidScanInput();
-    hidSixAxisSensorValuesRead(&sixaxis, CONTROLLER_P1_AUTO, 1);
+    HidSixAxisSensorState sixaxis = { 0 };
+    u32 style;
+
+    padUpdate(&gyroPad);
+    style = padGetStyleSet(&gyroPad);
+
+    if ( style & HidNpadStyleTag_NpadHandheld )
+      hidGetSixAxisSensorStates(sixAxisSensorHandles[3], &sixaxis, 1);
+    else if ( style & HidNpadStyleTag_NpadFullKey )
+      hidGetSixAxisSensorStates(sixAxisSensorHandles[2], &sixaxis, 1);
+    else if ( style & HidNpadStyleTag_NpadJoyDual ) {
+      // prefer the right Joy-Con, fall back to the left one
+      if ( padGetAttributes(&gyroPad) & HidNpadAttribute_IsRightConnected )
+        hidGetSixAxisSensorStates(sixAxisSensorHandles[1], &sixaxis, 1);
+      else
+        hidGetSixAxisSensorStates(sixAxisSensorHandles[0], &sixaxis, 1);
+    }
 
     if ( in_gyromouse_debug->integer ) {
-      Com_Printf("Gyroscope:        x=% .4f, y=% .4f, z=% .4f\n", sixaxis.gyroscope.x, sixaxis.gyroscope.y, sixaxis.gyroscope.z);
+      Com_Printf("Gyroscope:        x=% .4f, y=% .4f, z=% .4f\n", sixaxis.angular_velocity.x, sixaxis.angular_velocity.y, sixaxis.angular_velocity.z);
       Com_Printf("Orientation matrix:\n"
                  "                  [ % .4f,   % .4f,   % .4f ]\n"
                  "                  [ % .4f,   % .4f,   % .4f ]\n"
                  "                  [ % .4f,   % .4f,   % .4f ]\n",
-                 sixaxis.orientation[0].x, sixaxis.orientation[0].y, sixaxis.orientation[0].z,
-                 sixaxis.orientation[1].x, sixaxis.orientation[1].y, sixaxis.orientation[1].z,
-                 sixaxis.orientation[2].x, sixaxis.orientation[2].y, sixaxis.orientation[2].z);
+                 sixaxis.direction.direction[0][0], sixaxis.direction.direction[0][1], sixaxis.direction.direction[0][2],
+                 sixaxis.direction.direction[1][0], sixaxis.direction.direction[1][1], sixaxis.direction.direction[1][2],
+                 sixaxis.direction.direction[2][0], sixaxis.direction.direction[2][1], sixaxis.direction.direction[2][2]);
     }
 
-    float pitch = sixaxis.gyroscope.x;
-    float yaw = in_gyromouse_yaw_axis->integer ? sixaxis.gyroscope.z : sixaxis.gyroscope.y;
+    float pitch = sixaxis.angular_velocity.x;
+    float yaw = in_gyromouse_yaw_axis->integer ? sixaxis.angular_velocity.z : sixaxis.angular_velocity.y;
     if( clc.state == CA_DISCONNECTED || clc.state == CA_CINEMATIC || ( Key_GetCatcher( ) & KEYCATCH_UI ) ) {
       pitch *= in_gyromouse_pitch_ui->value;
       yaw *= in_gyromouse_yaw_ui->value;
@@ -1363,11 +1464,34 @@ void IN_ShutdownGyro( void )
 IN_Frame
 ===============
 */
+static void IN_ProcessSideButtons( void )
+{
+	u64 down, up;
+	int i;
+
+	padUpdate( &sidePad );
+	down = padGetButtonsDown( &sidePad );
+	up = padGetButtonsUp( &sidePad );
+
+	if ( down || up )
+		in_kbmActive = qfalse;
+
+	for ( i = 0; i < ARRAY_LEN( sideButtons ); i++ )
+	{
+		if ( down & sideButtons[i].mask )
+			Com_QueueEvent( in_eventTime, SE_KEY, sideButtons[i].key, qtrue, 0, NULL );
+		if ( up & sideButtons[i].mask )
+			Com_QueueEvent( in_eventTime, SE_KEY, sideButtons[i].key, qfalse, 0, NULL );
+	}
+}
+
 void IN_Frame( void )
 {
 	qboolean loading;
 
 	IN_JoyMove( );
+
+	IN_ProcessSideButtons( );
 
 	// If not DISCONNECTED (main menu) or ACTIVE (in game), we're loading
 	loading = ( clc.state != CA_DISCONNECTED && clc.state != CA_ACTIVE );
@@ -1447,6 +1571,8 @@ void IN_Init( void *windowData )
 	in_joystick = Cvar_Get( "in_joystick", "1", CVAR_ARCHIVE|CVAR_LATCH );
 	in_joystickThreshold = Cvar_Get( "joy_threshold", "0.15", CVAR_ARCHIVE );
 
+	in_joystickSnap = Cvar_Get( "in_joystickSnap", "15", CVAR_ARCHIVE );
+
 	mouseAvailable = ( in_mouse->value != 0 );
 	IN_DeactivateMouse( Cvar_VariableIntegerValue( "r_fullscreen" ) != 0 );
 
@@ -1457,6 +1583,8 @@ void IN_Init( void *windowData )
 	IN_InitJoystick( );
 
 	IN_InitGyro( );
+
+	padInitializeDefault( &sidePad );
 
 	IN_InitKeys( );
 
@@ -1504,6 +1632,11 @@ void IN_SwitchKeyboard( char *out, int out_len )
 	char tmp_out[out_len + 1];
 	Result rc;
 	tmp_out[0] = 0;
+
+	// make sure SDL's inline keyboard applet is not running alongside this one
+	if ( SDL_IsTextInputActive( ) )
+		SDL_StopTextInput( );
+
 	rc = swkbdCreate( &kbd, 0 );
 	if (R_SUCCEEDED( rc )) {
 		swkbdConfigMakePresetDefault( &kbd );
