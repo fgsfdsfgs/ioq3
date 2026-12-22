@@ -30,7 +30,7 @@ To change joystick sensitivity, use the commands:
 - **180° turn:** Bound to right Joy-Con SL.
 - **Straighter walking:** Stop drifting off ledges.
 - **Gyro aiming:** Toggle with R while in a match.
-- **Touchscreen and Joy-Con pointer menu support** Toggle pointer with R, Click with RT.
+- **Touchscreen and Joy-Con pointer menu support:** Toggle pointer with R, Click with RT.
 - **Automatic resolution:** 720p handheld, 1080p docked.
 - **Joy-Con side button binds**
 - **Improved menu and console text navigation**
