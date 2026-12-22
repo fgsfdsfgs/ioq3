@@ -19,8 +19,10 @@ sd:/switch/quake3/
 ```
 
 To change joystick sensitivity, use the commands:
-`/j_pitch (0.005 default)` - Vertical sensitivity
-`/j_yaw (-0.0065 default)` - Horizontal sensitivity
+
+- `/j_pitch (0.005 default)` - Vertical sensitivity
+- `/j_yaw (-0.0065 default)` - Horizontal sensitivity
+
 
 ## What's new in this fork
 
