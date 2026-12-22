@@ -410,16 +410,12 @@ Turns the player's own aim assist on or off and says which.
 static void CL_ToggleAimAssist_f( void ) {
 	float sv;
 
-	if ( cl_aimAssist->integer ) {
-		Cvar_Set( "cl_aimAssist", "0" );
-		Com_Printf( "aim assist disabled\n" );
-	} else {
-		Cvar_Set( "cl_aimAssist", "1" );
-		Com_Printf( "aim assist enabled\n" );
-	}
+	Cvar_Set( "cl_aimAssist", cl_aimAssist->integer ? "0" : "1" );
 
-	if ( CL_ServerValue( "sv_aimAssist", &sv ) ) {
-		Com_Printf( "(this server overrides aim assist)\n" );
+	if ( CL_ServerValue( "sv_aimAssist", &sv ) && sv == 0.0f ) {
+		SCR_ShowToastError( "Aim Assist disabled on this server" );
+	} else {
+		SCR_ShowToastState( "Aim Assist", cl_aimAssist->integer != 0 );
 	}
 }
 
@@ -437,7 +433,12 @@ static void CL_AimAssistUpdate( void ) {
 	qboolean	teamplay, found, locked;
 	const char	*info;
 
+	// the player's own off switch always wins; a server can only turn it off
+	// for everyone or pick the mode for players who have it on
 	mode = cl_aimAssist->integer;
+	if ( mode <= 0 ) {
+		return;
+	}
 	if ( CL_ServerValue( "sv_aimAssist", &sv ) ) {
 		mode = (int)sv;
 	}

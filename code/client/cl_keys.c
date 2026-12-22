@@ -1138,13 +1138,16 @@ static void Key_CompleteBind( char *args, int argNum )
 // over from the PC version (which has no controller binds) still gets working
 // controls. Keep in sync with misc/switch/baseq3/q3config.cfg.
 static const struct { const char *key; const char *cmd; } switchPadBinds[] = {
-	{ "PAD0_X",               "+button3" },
+	{ "PAD0_X",               "+button3" },		// Y: gesture
+	{ "PAD0_A",               "centerview" },	// B
 	{ "PAD0_Y",               "+button2" },
 	{ "PAD0_BACK",            "+scores" },
 	{ "PAD0_START",           "togglemenu" },
 	{ "PAD0_LEFTSHOULDER",    "+movedown" },
 	{ "PAD0_RIGHTSHOULDER",   "togglegyro" },
 	{ "PAD0_DPAD_UP",         "+zoom" },
+	{ "PAD0_LEFTSTICK_CLICK", "turn180" },
+	{ "PAD0_RIGHTSTICK_CLICK","+zoom" },
 	{ "PAD0_DPAD_LEFT",       "weapprev" },
 	{ "PAD0_DPAD_RIGHT",      "weapnext" },
 	{ "PAD0_LEFTSTICK_LEFT",  "+moveleft" },
@@ -1157,7 +1160,8 @@ static const struct { const char *key; const char *cmd; } switchPadBinds[] = {
 	{ "PAD0_RIGHTSTICK_DOWN", "+lookdown" },
 	{ "PAD0_LEFTTRIGGER",     "+moveup" },
 	{ "PAD0_RIGHTTRIGGER",    "+attack" },
-	{ "AUX15",                "turn180" },		// right Joy-Con SL
+	{ "AUX14",                "weapprev" },		// left Joy-Con SR
+	{ "AUX15",                "weapnext" },		// right Joy-Con SL
 	{ "AUX16",                "toggleaimassist" },	// right Joy-Con SR
 };
 
@@ -1381,6 +1385,22 @@ void CL_KeyDownEvent( int key, unsigned time )
 		VM_Call( uivm, UI_KEY_EVENT, key, qtrue );
 		return;
 	}
+
+#ifdef __SWITCH__
+	// While a menu is open the Joy-Con side buttons must not select things,
+	// and + acts like Escape (so it also cancels "Waiting for new key").
+	if ( ( Key_GetCatcher( ) & KEYCATCH_UI ) && !( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) ) {
+		if ( key >= K_AUX13 && key <= K_AUX16 ) {
+			return;
+		}
+		if ( key == K_PAD0_START ) {
+			if ( uivm ) {
+				VM_Call( uivm, UI_KEY_EVENT, K_ESCAPE, qtrue );
+			}
+			return;
+		}
+	}
+#endif
 
 	// send the bound action
 	CL_ParseBinding( key, qtrue, time );

@@ -36,7 +36,7 @@ jobs:
           source "$DEVKITPRO/switchvars.sh"
           make -f Makefile.nx -j"$(nproc)"
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: ioquake3nx
           path: ioquake3nx.nro

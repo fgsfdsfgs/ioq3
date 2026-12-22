@@ -1605,6 +1605,9 @@ void CIN_DrawCinematic (int handle) {
 	cinTable[handle].dirty = qfalse;
 }
 
+// qtrue while one of the startup videos (logo, intro) is playing; a touch skips only those
+qboolean cl_startupVideo = qfalse;
+
 void CL_PlayCinematic_f(void) {
 	char	*arg, *s;
 	int bits = CIN_system;
@@ -1616,6 +1619,8 @@ void CL_PlayCinematic_f(void) {
 
 	arg = Cmd_Argv( 1 );
 	s = Cmd_Argv(2);
+
+	cl_startupVideo = ( !Q_stricmp( arg, CINEMATICS_LOGO ) || !Q_stricmp( arg, CINEMATICS_INTRO ) );
 
 	if ((s && s[0] == '1') || Q_stricmp(arg,"demoend.roq")==0 || Q_stricmp(arg,"end.roq")==0) {
 		bits |= CIN_hold;

@@ -1392,6 +1392,8 @@ where the finger is, then a left click. Taps do nothing outside the menus.
 static cvar_t *in_touchBias = NULL;
 static cvar_t *in_touchDebug = NULL;
 static qboolean touchHeld = qfalse;
+static int touchFireRelease = 0;	// when to let go of the fire button after a tap on the end-of-game scoreboard
+static qboolean touchSkipped = qfalse;	// this touch skipped a video, so lifting it must not click
 static int touchLastX = -1, touchLastY = -1;
 static int touchLastActive = -10000; // when the screen was last touched, in ms
 
@@ -1438,6 +1440,11 @@ static void IN_PollTouch( void )
 	const int catcher = Key_GetCatcher( );
 	const qboolean menu = ( catcher & KEYCATCH_UI ) && !( catcher & KEYCATCH_CONSOLE );
 
+	if ( touchFireRelease && Sys_Milliseconds( ) >= touchFireRelease ) {
+		touchFireRelease = 0;
+		Cmd_ExecuteString( "-attack" );
+	}
+
 	memset( &state, 0, sizeof( state ) );
 	if ( hidGetTouchScreenStates( &state, 1 ) == 0 ) {
 		return;
@@ -1452,6 +1459,22 @@ static void IN_PollTouch( void )
 		const int ty = (int)state.touches[0].y;
 
 		if ( !touchHeld ) {
+			// a touch skips the startup videos and demos the moment the finger lands
+			if ( ( ( clc.state == CA_CINEMATIC && cl_startupVideo ) || clc.demoplaying ) && catcher == 0 ) {
+				touchHeld = qtrue;
+				touchSkipped = qtrue;
+				Com_QueueEvent( in_eventTime, SE_KEY, K_MOUSE1, qtrue, 0, NULL );
+				Com_QueueEvent( in_eventTime, SE_KEY, K_MOUSE1, qfalse, 0, NULL );
+				return;
+			}
+			// a tap on the end-of-game scoreboard presses fire, which readies up
+			if ( clc.state == CA_ACTIVE && catcher == 0 && cl.snap.valid && cl.snap.ps.pm_type == PM_INTERMISSION ) {
+				touchHeld = qtrue;
+				touchSkipped = qtrue;
+				Cmd_ExecuteString( "+attack" );
+				touchFireRelease = Sys_Milliseconds( ) + 150;
+				return;
+			}
 			if ( !menu ) {
 				return;
 			}
@@ -1470,10 +1493,11 @@ static void IN_PollTouch( void )
 		}
 	} else if ( touchHeld ) {
 		touchHeld = qfalse;
-		if ( menu ) {
+		if ( menu && !touchSkipped ) {
 			Com_QueueEvent( in_eventTime, SE_KEY, K_MOUSE1, qtrue, 0, NULL );
 			Com_QueueEvent( in_eventTime, SE_KEY, K_MOUSE1, qfalse, 0, NULL );
 		}
+		touchSkipped = qfalse;
 	}
 }
 
@@ -2332,11 +2356,10 @@ static void IN_ToggleGyro_f( void )
 {
 	if ( in_gyromouse->integer ) {
 		Cvar_Set( "in_gyromouse", "0" );
-		Com_Printf( "gyro disabled\n" );
 	} else {
 		Cvar_Set( "in_gyromouse", "1" );
-		Com_Printf( "gyro enabled\n" );
 	}
+	SCR_ShowToastState( "Gyro Aiming", in_gyromouse->integer != 0 );
 }
 
 /*
@@ -2380,8 +2403,8 @@ void IN_Init( void *windowData )
 	in_gyromouse = Cvar_Get( "in_gyromouse", "0", CVAR_ARCHIVE );
 	in_gyromouse_debug = Cvar_Get( "in_gyromouse_debug", "0", CVAR_ARCHIVE );
 	in_gyromouse_yaw_axis = Cvar_Get( "in_gyromouse_yaw_axis", "2", CVAR_ARCHIVE );
-	in_gyromouse_pitch = Cvar_Get( "in_gyromouse_pitch", "-24.0", CVAR_ARCHIVE );
-	in_gyromouse_yaw = Cvar_Get( "in_gyromouse_yaw", "-26.0", CVAR_ARCHIVE );
+	in_gyromouse_pitch = Cvar_Get( "in_gyromouse_pitch", "-27.0", CVAR_ARCHIVE );
+	in_gyromouse_yaw = Cvar_Get( "in_gyromouse_yaw", "-30.0", CVAR_ARCHIVE );
 	in_gyromouse_pitch_ui = Cvar_Get( "in_gyromouse_pitch_ui", "0.0", CVAR_ARCHIVE );
 	in_gyromouse_yaw_ui = Cvar_Get( "in_gyromouse_yaw_ui", "0.0", CVAR_ARCHIVE );
 	in_gyromouse_deadzone = Cvar_Get( "in_gyromouse_deadzone", "0.005", CVAR_ARCHIVE );

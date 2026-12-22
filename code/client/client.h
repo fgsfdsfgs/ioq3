@@ -574,6 +574,8 @@ void	SCR_DebugGraph (float value);
 int		SCR_GetBigStringWidth( const char *str );	// returns in virtual 640x480 coordinates
 
 void	SCR_AdjustFrom640( float *x, float *y, float *w, float *h );
+void	SCR_ShowToastState( const char *label, qboolean enabled );	// big text at the top of the screen: "<label> Enabled" or "<label> Disabled"
+void	SCR_ShowToastError( const char *text );					// the same, all in red
 void	SCR_FillRect( float x, float y, float width, float height, 
 					 const float *color );
 void	SCR_DrawPic( float x, float y, float width, float height, qhandle_t hShader );
@@ -590,6 +592,7 @@ void	SCR_DrawSmallChar( int x, int y, int ch );
 //
 
 void CL_PlayCinematic_f( void );
+extern qboolean cl_startupVideo;
 void SCR_DrawCinematic (void);
 void SCR_RunCinematic (void);
 void SCR_StopCinematic (void);

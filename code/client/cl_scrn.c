@@ -329,6 +329,96 @@ int	SCR_GetBigStringWidth( const char *str ) {
 SCR_DrawDemoRecording
 =================
 */
+/*
+=================
+Toast
+
+A short message in large text at the top middle of the screen, used to
+confirm things like aim assist and gyro being switched on or off. The
+characters are 20 pixels high at 720p and always square.
+=================
+*/
+#define TOAST_MS		2000
+#define TOAST_FADE_MS	500
+
+static struct {
+	char	text[2][64];
+	vec4_t	color[2];
+	int		endTime;
+} scr_toast;
+
+static void SCR_SetToast( const char *text1, const vec4_t color1, const char *text2, const vec4_t color2 ) {
+	Q_strncpyz( scr_toast.text[0], text1, sizeof( scr_toast.text[0] ) );
+	Vector4Copy( color1, scr_toast.color[0] );
+	Q_strncpyz( scr_toast.text[1], text2, sizeof( scr_toast.text[1] ) );
+	Vector4Copy( color2, scr_toast.color[1] );
+	scr_toast.endTime = cls.realtime + TOAST_MS;
+}
+
+void SCR_ShowToastState( const char *label, qboolean enabled ) {
+	static const vec4_t white = { 1.0f, 1.0f, 1.0f, 1.0f };
+	static const vec4_t green = { 0.2f, 1.0f, 0.2f, 1.0f };
+	static const vec4_t orange = { 1.0f, 0.6f, 0.1f, 1.0f };
+
+	SCR_SetToast( va( "%s ", label ), white, enabled ? "Enabled" : "Disabled", enabled ? green : orange );
+}
+
+void SCR_ShowToastError( const char *text ) {
+	static const vec4_t red = { 1.0f, 0.2f, 0.2f, 1.0f };
+
+	SCR_SetToast( text, red, "", red );
+}
+
+static float SCR_DrawToastString( const char *s, float x, float y, float w, float h, const vec4_t color ) {
+	re.SetColor( color );
+	for ( ; *s; s++ ) {
+		const int ch = *s & 255;
+
+		if ( ch != ' ' ) {
+			const float frow = ( ch >> 4 ) * 0.0625f;
+			const float fcol = ( ch & 15 ) * 0.0625f;
+
+			re.DrawStretchPic( x, y, w, h, fcol, frow, fcol + 0.0625f, frow + 0.0625f, cls.charSetShader );
+		}
+		x += w;
+	}
+	re.SetColor( NULL );
+	return x;
+}
+
+static void SCR_DrawToast( void ) {
+	const int remaining = scr_toast.endTime - cls.realtime;
+	const int len = (int)( strlen( scr_toast.text[0] ) + strlen( scr_toast.text[1] ) );
+	float h, w, x, y, alpha;
+	vec4_t shadow, color;
+	int i;
+
+	if ( remaining <= 0 || len == 0 ) {
+		return;
+	}
+
+	h = cls.glconfig.vidHeight * 20.0f / 720.0f;
+	w = h;
+	// long messages get narrower letters so that they still fit on the screen
+	if ( w * len > cls.glconfig.vidWidth * 0.94f ) {
+		w = cls.glconfig.vidWidth * 0.94f / len;
+	}
+	x = ( cls.glconfig.vidWidth - w * len ) * 0.5f;
+	y = cls.glconfig.vidHeight * 0.05f;
+	alpha = remaining < TOAST_FADE_MS ? (float)remaining / TOAST_FADE_MS : 1.0f;
+
+	// a dark copy underneath keeps it readable on any background
+	shadow[0] = shadow[1] = shadow[2] = 0.0f;
+	shadow[3] = 0.8f * alpha;
+	SCR_DrawToastString( scr_toast.text[1], SCR_DrawToastString( scr_toast.text[0], x + h * 0.05f, y + h * 0.05f, w, h, shadow ), y + h * 0.05f, w, h, shadow );
+
+	for ( i = 0; i < 2; i++ ) {
+		Vector4Copy( scr_toast.color[i], color );
+		color[3] *= alpha;
+		x = SCR_DrawToastString( scr_toast.text[i], x, y, w, h, color );
+	}
+}
+
 void SCR_DrawDemoRecording( void ) {
 	char	string[1024];
 	int		pos;
@@ -530,6 +620,7 @@ void SCR_DrawScreenField( stereoFrame_t stereoFrame ) {
 #ifdef USE_VOIP
 			SCR_DrawVoipMeter();
 #endif
+			SCR_DrawToast();
 			break;
 		}
 	}
