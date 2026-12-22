@@ -302,6 +302,24 @@ void CL_ParseSnapshot( msg_t *msg ) {
 		cl.snapshots[oldMessageNum & PACKET_MASK].valid = qfalse;
 	}
 
+#ifdef __SWITCH__
+	// Rumble the controller every time the local player loses health. The
+	// server's own damage counter only ticks once per 700ms and skips the
+	// hit that kills you, so go by the health stat instead.
+	if ( cl.snap.valid && !clc.demoplaying
+		&& newSnap.ps.clientNum == clc.clientNum
+		&& cl.snap.ps.clientNum == clc.clientNum
+		&& !( ( newSnap.snapFlags ^ cl.snap.snapFlags ) & SNAPFLAG_SERVERCOUNT ) ) {
+		// stats[0] is STAT_HEALTH in every Quake 3 game module
+		int lost = cl.snap.ps.stats[0] - newSnap.ps.stats[0];
+
+		// a loss of 1 is only the slow health decay above 100
+		if ( lost >= 2 ) {
+			IN_DamageRumble( lost );
+		}
+	}
+#endif
+
 	// copy to the current good spot
 	cl.snap = newSnap;
 	cl.snap.ping = 999;

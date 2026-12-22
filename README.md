@@ -18,15 +18,28 @@ sd:/switch/quake3/
     └── ...
 ```
 
+To change joystick sensitivity, use the commands:
+`/j_pitch (0.005 default)` - Vertical sensitivity
+`/j_yaw (-0.0065 default)` - Horizontal sensitivity
+
 ## What's new in this fork
 
-- **Aim assist:** a gentle pull toward enemies near your crosshair. Off by default, with a toggle you can bind.
-- **180° turn:** a `turn180` command that spins you around smoothly.
+- **Aim assist:** a gentle pull toward enemies near your crosshair. Off by default; press right Joy-Con SR to toggle it.
+- **180° turn:** spins you around smoothly. Press right Joy-Con SL.
 - **Joy-Con side buttons:** SL and SR work as bindable buttons (detached Joy-Cons only).
+- **Damage rumble:** your controller rumbles when you take damage, harder for bigger hits.
 - **Straighter walking:** the left stick snaps to straight lines, so you stop drifting off ledges.
 - **Automatic resolution:** 720p handheld, 1080p docked.
 - **Crash fixes:** no more error when quitting after using the on-screen keyboard, plus a crash on q3tourney2.
 - **Upstream fixes:** security, stability and rendering fixes from ioquake3.
+
+## New commands
+
+| Command | Default bind | What it does |
+|---|---|---|
+| `toggleaimassist` | `AUX16` (right Joy-Con SR) | Turns aim assist on or off and tells you which |
+| `turn180` | `AUX15` (right Joy-Con SL) | Spins you around 180° |
+| `rumbletest [damage]` | none | Plays the damage rumble so you can feel it, for example `rumbletest 50` |
 
 ## New settings (cvars)
 
@@ -40,6 +53,7 @@ Set these in the console or in `autoexec.cfg`.
 | `cl_aimAssistRange` | `1550` | How far away it works (128 to 4096). Strength begins to fall off at half this distance |
 | `cl_turn180time` | `150` | How long the 180° turn takes in ms (`0` = instant) |
 | `in_joystickSnap` | `15` | How strongly the left stick snaps to straight lines in degrees (`0` = off) |
+| `in_rumble` | `1` | How strong the damage rumble is, from 0 to 1 (`0` = off) |
 
 On servers with `sv_pure 1`, aim assist and the 180° turn ignore the settings above and use fixed values instead: 15° cone, 0.5 strength, 1200 range, and a turn time of at least 200 ms. Your own settings apply everywhere else, including servers with `sv_pure 0`.
 
@@ -57,23 +71,22 @@ sets sv_turn180time -1        // -1 disables turn180, 0 is instant, otherwise ms
 
 Any key you leave out falls back to the defaults above. Other clients ignore these keys.
 
-## Recommended autoexec
+## Optional autoexec
 
-Save this as `autoexec.cfg` inside `sd:/switch/quake3/baseq3/`. It runs every time the game starts.
+The side-button binds above are built in, so you only need an `autoexec.cfg` to change them or to set cvars. Save it as `autoexec.cfg` inside `sd:/switch/quake3/baseq3/`. It runs every time the game starts.
 
 ```
-// aim assist starts off; AUX16 (right Joy-Con SR) toggles it
-set cl_aimAssist 0
-set aa_tog "vstr aa_on"
-seta aa_on "set cl_aimAssist 1; echo aim assist enabled; set aa_tog vstr aa_off"
-seta aa_off "set cl_aimAssist 0; echo aim assist disabled; set aa_tog vstr aa_on"
-bind AUX16 "vstr aa_tog"
+// start with aim assist on (it starts off by default)
+set cl_aimAssist 1
 
-// AUX15 (right Joy-Con SL) turns you around
+// side buttons (these are the defaults)
+bind AUX16 toggleaimassist
 bind AUX15 turn180
 ```
 
 Side buttons are named `AUX13` (left SL), `AUX14` (left SR), `AUX15` (right SL) and `AUX16` (right SR). Change the binds to whichever you prefer.
+
+
 
 ---
 

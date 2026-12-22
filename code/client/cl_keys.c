@@ -1156,6 +1156,8 @@ static const struct { const char *key; const char *cmd; } switchPadBinds[] = {
 	{ "PAD0_RIGHTSTICK_DOWN", "+lookdown" },
 	{ "PAD0_LEFTTRIGGER",     "+moveup" },
 	{ "PAD0_RIGHTTRIGGER",    "+attack" },
+	{ "AUX15",                "turn180" },		// right Joy-Con SL
+	{ "AUX16",                "toggleaimassist" },	// right Joy-Con SR
 };
 
 /*

@@ -64,6 +64,17 @@ static cvar_t *in_joystickThreshold = NULL;
 static cvar_t *in_joystickNo        = NULL;
 static cvar_t *in_joystickUseAnalog = NULL;
 static cvar_t *in_joystickSnap      = NULL;
+static cvar_t *in_rumble            = NULL;
+
+static HidVibrationDeviceHandle rumbleHandles[2];
+static int rumbleCount = 0;
+static u32 rumbleStyle = 0xFFFFFFFF;
+static qboolean rumbleActive = qfalse;
+static int rumbleStopTime = 0;
+static float rumbleLow = 0.0f;
+static float rumbleHigh = 0.0f;
+static u32 rumbleRc = 0;
+static void IN_RumbleFrame( void );
 
 // SL/SR aren't exposed by the SDL gamepad layer, so read them from libnx directly
 static PadState sidePad;
@@ -1493,6 +1504,8 @@ void IN_Frame( void )
 
 	IN_ProcessSideButtons( );
 
+	IN_RumbleFrame( );
+
 	// If not DISCONNECTED (main menu) or ACTIVE (in game), we're loading
 	loading = ( clc.state != CA_DISCONNECTED && clc.state != CA_ACTIVE );
 
@@ -1534,6 +1547,178 @@ void IN_Frame( void )
 
 /*
 ===============
+IN_RumbleSetup
+
+Looks up the vibration devices of whatever controller is in use. Redone
+whenever the controller type changes (handheld, detached Joy-Cons, Pro).
+===============
+*/
+static void IN_RumbleSetup( void )
+{
+	u32 style = padGetStyleSet( &sidePad );
+
+	if ( style == rumbleStyle ) {
+		return;
+	}
+
+	rumbleStyle = style;
+	rumbleCount = 0;
+
+	hidPermitVibration( true );
+
+	if ( style & HidNpadStyleTag_NpadHandheld ) {
+		if ( R_SUCCEEDED( hidInitializeVibrationDevices( rumbleHandles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld ) ) ) {
+			rumbleCount = 2;
+		}
+	} else if ( style & HidNpadStyleTag_NpadJoyDual ) {
+		if ( R_SUCCEEDED( hidInitializeVibrationDevices( rumbleHandles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual ) ) ) {
+			rumbleCount = 2;
+		}
+	} else if ( style & HidNpadStyleTag_NpadFullKey ) {
+		if ( R_SUCCEEDED( hidInitializeVibrationDevices( rumbleHandles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey ) ) ) {
+			rumbleCount = 2;
+		}
+	} else if ( style & HidNpadStyleTag_NpadJoyLeft ) {
+		if ( R_SUCCEEDED( hidInitializeVibrationDevices( rumbleHandles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyLeft ) ) ) {
+			rumbleCount = 1;
+		}
+	} else if ( style & HidNpadStyleTag_NpadJoyRight ) {
+		if ( R_SUCCEEDED( hidInitializeVibrationDevices( rumbleHandles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight ) ) ) {
+			rumbleCount = 1;
+		}
+	}
+
+	Com_DPrintf( "Rumble: controller style 0x%x, %d vibration device(s)\n", style, rumbleCount );
+}
+
+/*
+===============
+IN_SendRumble
+===============
+*/
+static void IN_SendRumble( float ampLow, float ampHigh )
+{
+	HidVibrationValue values[2];
+	int i;
+
+	for ( i = 0; i < 2; i++ ) {
+		values[i].amp_low = ampLow;
+		values[i].freq_low = 160.0f;
+		values[i].amp_high = ampHigh;
+		values[i].freq_high = 320.0f;
+	}
+
+	rumbleRc = hidSendVibrationValues( rumbleHandles, values, rumbleCount );
+}
+
+/*
+===============
+IN_StopRumble
+===============
+*/
+static void IN_StopRumble( void )
+{
+	if ( rumbleActive && rumbleCount > 0 ) {
+		IN_SendRumble( 0.0f, 0.0f );
+	}
+	rumbleActive = qfalse;
+}
+
+/*
+===============
+IN_RumblePulse
+
+Starts a rumble that fits the amount of health just lost. Harder hits rumble
+stronger and longer. in_rumble scales the strength (0 = off).
+===============
+*/
+static void IN_RumblePulse( int damage )
+{
+	float strength;
+	int ms;
+
+	if ( !in_rumble || in_rumble->value <= 0.0f ) {
+		return;
+	}
+
+	IN_RumbleSetup( );
+	if ( rumbleCount <= 0 ) {
+		return;
+	}
+
+	damage = damage < 1 ? 1 : ( damage > 100 ? 100 : damage );
+
+	// 5 damage is a light tap, 100 or more is full strength
+	strength = ( 0.15f + 0.85f * sqrtf( damage / 100.0f ) ) * Com_Clamp( 0.0f, 1.0f, in_rumble->value );
+	ms = 80 + damage * 2;
+
+	rumbleLow = strength * 0.6f;
+	rumbleHigh = strength * 0.4f;
+	IN_SendRumble( rumbleLow, rumbleHigh );
+	rumbleActive = qtrue;
+	rumbleStopTime = Sys_Milliseconds( ) + ms;
+}
+
+/*
+===============
+IN_DamageRumble
+
+Called when the local player takes damage. Skipped while the keyboard or
+mouse was the last input used.
+===============
+*/
+void IN_DamageRumble( int damage )
+{
+	if ( in_kbmActive ) {
+		return;
+	}
+
+	IN_RumblePulse( damage );
+}
+
+/*
+===============
+IN_RumbleFrame
+
+Keeps a rumble going until its time is up, then ends it. The values are
+sent again every frame because the controllers only buzz while they keep
+being fed.
+===============
+*/
+static void IN_RumbleFrame( void )
+{
+	if ( !rumbleActive ) {
+		return;
+	}
+
+	if ( Sys_Milliseconds( ) - rumbleStopTime >= 0 ) {
+		IN_StopRumble( );
+	} else {
+		IN_SendRumble( rumbleLow, rumbleHigh );
+	}
+}
+
+/*
+===============
+IN_RumbleTest_f
+
+rumbletest [damage]: feel what taking that much damage rumbles like.
+===============
+*/
+static void IN_RumbleTest_f( void )
+{
+	int damage = Cmd_Argc( ) > 1 ? atoi( Cmd_Argv( 1 ) ) : 50;
+
+	IN_RumbleSetup( );
+	Com_Printf( "rumble: controller style 0x%x, %d vibration device(s), in_rumble %g\n",
+		rumbleStyle, rumbleCount, in_rumble ? in_rumble->value : 0.0f );
+
+	IN_RumblePulse( damage );
+	Com_Printf( "rumble: last send result 0x%x\n", rumbleRc );
+}
+
+/*
+===============
 IN_Init
 ===============
 */
@@ -1552,7 +1737,10 @@ void IN_Init( void *windowData )
 	Com_DPrintf( "\n------- Input Initialization -------\n" );
 
 	if (!in_mouse) // HACK: check if this wasn't already called
+	{
 		Cmd_AddCommand( "showosk", IN_ShowOSK_f );
+		Cmd_AddCommand( "rumbletest", IN_RumbleTest_f );
+	}
 
 	in_keyboardDebug = Cvar_Get( "in_keyboardDebug", "0", CVAR_ARCHIVE );
 
@@ -1572,6 +1760,7 @@ void IN_Init( void *windowData )
 	in_joystickThreshold = Cvar_Get( "joy_threshold", "0.15", CVAR_ARCHIVE );
 
 	in_joystickSnap = Cvar_Get( "in_joystickSnap", "15", CVAR_ARCHIVE );
+	in_rumble = Cvar_Get( "in_rumble", "1", CVAR_ARCHIVE );
 
 	mouseAvailable = ( in_mouse->value != 0 );
 	IN_DeactivateMouse( Cvar_VariableIntegerValue( "r_fullscreen" ) != 0 );
@@ -1599,6 +1788,8 @@ IN_Shutdown
 void IN_Shutdown( void )
 {
 	SDL_StopTextInput( );
+
+	IN_StopRumble( );
 
 	IN_DeactivateMouse( Cvar_VariableIntegerValue( "r_fullscreen" ) != 0 );
 	mouseAvailable = qfalse;

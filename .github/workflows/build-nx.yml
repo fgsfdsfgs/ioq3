@@ -1,0 +1,41 @@
+name: Build Switch
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install libraries
+        run: |
+          dkp-pacman -Syu --noconfirm
+          dkp-pacman -S --noconfirm switch-sdl2 switch-mesa switch-libdrm_nouveau \
+            switch-libjpeg-turbo switch-zlib switch-libogg switch-libvorbis switch-curl
+          command -v git >/dev/null || (apt-get update && apt-get install -y git)
+
+      - name: Build OpenAL Soft fork
+        shell: bash
+        run: |
+          git clone --depth 1 https://github.com/fgsfdsfgs/openal-soft /tmp/openal-soft
+          cd /tmp/openal-soft
+          source "$DEVKITPRO/switchvars.sh"
+          make -f Makefile.nx -j"$(nproc)"
+          make -f Makefile.nx install
+
+      - name: Build
+        shell: bash
+        run: |
+          source "$DEVKITPRO/switchvars.sh"
+          make -f Makefile.nx -j"$(nproc)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ioquake3nx
+          path: ioquake3nx.nro

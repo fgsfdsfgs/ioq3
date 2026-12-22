@@ -400,6 +400,29 @@ static void CL_AimAssistOrigin( const entityState_t *es, vec3_t out ) {
 	}
 }
 
+/*
+===============
+CL_ToggleAimAssist_f
+
+Turns the player's own aim assist on or off and says which.
+===============
+*/
+static void CL_ToggleAimAssist_f( void ) {
+	float sv;
+
+	if ( cl_aimAssist->integer ) {
+		Cvar_Set( "cl_aimAssist", "0" );
+		Com_Printf( "aim assist disabled\n" );
+	} else {
+		Cvar_Set( "cl_aimAssist", "1" );
+		Com_Printf( "aim assist enabled\n" );
+	}
+
+	if ( CL_ServerValue( "sv_aimAssist", &sv ) ) {
+		Com_Printf( "(this server overrides aim assist)\n" );
+	}
+}
+
 extern qboolean in_kbmActive;
 
 static void CL_AimAssistUpdate( void ) {
@@ -1304,6 +1327,7 @@ void CL_InitInput( void ) {
 #endif
 
 	Cmd_AddCommand ("turn180", IN_Turn180_f);
+	Cmd_AddCommand ("toggleaimassist", CL_ToggleAimAssist_f);
 	cl_turn180time = Cvar_Get ("cl_turn180time", "150", CVAR_ARCHIVE);
 	cl_aimAssist = Cvar_Get ("cl_aimAssist", "0", CVAR_ARCHIVE);
 	cl_aimAssistAngle = Cvar_Get ("cl_aimAssistAngle", "15", CVAR_ARCHIVE);
