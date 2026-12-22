@@ -28,13 +28,13 @@ To change joystick sensitivity, use the commands:
 
 - **Aim assist:** gentle pull toward enemies near your crosshair. Off by default; toggle with right Joy-Con SR. Disabled while gyro aiming is on.
 - **180° turn:** spins you around smoothly. Bound to right Joy-Con SL.
+- **Straighter walking:** stop drifting off ledges.
 - **Gyro aiming:** aim by moving the controller. Toggle with R while in a match.
 - **Touchscreen and Joy-Con pointer:** tap the menus, or point the right Joy-Con at them like a Wii remote.
-- **Improved menu and console text navigation:** X to backspace, B for space, left/right text navigation.
-- **Joy-Con side buttons**
-- **Damage rumble**
-- **Straighter walking:** stop drifting off ledges.
 - **Automatic resolution:** 720p handheld, 1080p docked.
+- **Joy-Con side button binds**
+- **Improved menu and console text navigation**
+- **Damage rumble**
 - **Crash and bugfixes**
 - **Upstream fixes**
 
@@ -57,7 +57,7 @@ Holding D-pad, X or B repeats. Open the console with Y in menus, or D-pad down i
 
 - **Gyro:** off by default; turn on with `in_gyromouse 1` or press R in a match. Works handheld, on a Pro Controller and on detached Joy-Cons. Left/right follows the direction you point; up/down follows the Invert Mouse setting (off by default).
 - **Touchscreen:** tap menu items; the click happens when you lift your finger. Does nothing during a match. If taps land to one side, set `in_touchBias 0`.
-- **Joy-Con pointer:** with the right Joy-Con detached, hold it buttons-up and wave it at the screen to move the menu cursor. Toggle with R in menus, click with ZR. Menus only.
+- **Joy-Con pointer:** with the right Joy-Con detached, point to move the menu cursor. Toggle with R in menus, click with ZR. Menus only.
 
 ## Commands
 

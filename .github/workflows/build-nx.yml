@@ -16,7 +16,7 @@ jobs:
       - name: Install libraries
         run: |
           dkp-pacman -Syu --noconfirm
-          dkp-pacman -S --noconfirm switch-sdl2 switch-mesa switch-libdrm_nouveau \
+          dkp-pacman -S --noconfirm switch-dev switch-sdl2 switch-mesa switch-libdrm_nouveau \
             switch-libjpeg-turbo switch-zlib switch-libogg switch-libvorbis switch-curl
           command -v git >/dev/null || (apt-get update && apt-get install -y git)
 
@@ -26,6 +26,8 @@ jobs:
           git clone --depth 1 https://github.com/fgsfdsfgs/openal-soft /tmp/openal-soft
           cd /tmp/openal-soft
           source "$DEVKITPRO/switchvars.sh"
+          echo "DEVKITPRO=$DEVKITPRO PORTLIBS=$PORTLIBS"
+          ls "$DEVKITPRO/libnx/switch_rules"
           make -f Makefile.nx -j"$(nproc)"
           make -f Makefile.nx install
 
