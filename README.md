@@ -26,11 +26,11 @@ To change joystick sensitivity, use the commands:
 
 ## What's new in this fork
 
-- **Aim assist:** gentle pull toward enemies near your crosshair. Off by default; toggle with right Joy-Con SR. Disabled while gyro aiming is on.
-- **180° turn:** spins you around smoothly. Bound to right Joy-Con SL.
-- **Straighter walking:** stop drifting off ledges.
-- **Gyro aiming:** aim by moving the controller. Toggle with R while in a match.
-- **Touchscreen and Joy-Con pointer:** tap the menus, or point the right Joy-Con at them like a Wii remote.
+- **Aim assist:** Off by default; toggle with right Joy-Con SR. Disabled while gyro aiming is on.
+- **180° turn:** Bound to right Joy-Con SL.
+- **Straighter walking:** Stop drifting off ledges.
+- **Gyro aiming:** Toggle with R while in a match.
+- **Touchscreen and Joy-Con pointer menu support** Toggle pointer with R, Click with RT.
 - **Automatic resolution:** 720p handheld, 1080p docked.
 - **Joy-Con side button binds**
 - **Improved menu and console text navigation**
@@ -55,9 +55,9 @@ Holding D-pad, X or B repeats. Open the console with Y in menus, or D-pad down i
 
 ## Gyro, touch and pointer
 
-- **Gyro:** off by default; turn on with `in_gyromouse 1` or press R in a match. Works handheld, on a Pro Controller and on detached Joy-Cons. Left/right follows the direction you point; up/down follows the Invert Mouse setting (off by default).
-- **Touchscreen:** tap menu items; the click happens when you lift your finger. Does nothing during a match. If taps land to one side, set `in_touchBias 0`.
-- **Joy-Con pointer:** with the right Joy-Con detached, point to move the menu cursor. Toggle with R in menus, click with ZR. Menus only.
+- **Gyro:** Off by default; turn on with `in_gyromouse 1` or press R in a match.
+- **Touchscreen:** Only in menus. If taps land to one side, set `in_touchBias 0`.
+- **Joy-Con pointer:** Toggle with R, click with ZR. Menus only.
 
 ## Commands
 

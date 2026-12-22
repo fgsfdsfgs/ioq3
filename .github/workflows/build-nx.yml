@@ -11,12 +11,22 @@ jobs:
     runs-on: ubuntu-latest
     container: devkitpro/devkita64:latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install libraries
+        shell: bash
         run: |
-          dkp-pacman -Syu --noconfirm
-          dkp-pacman -S --noconfirm switch-dev switch-sdl2 switch-mesa switch-libdrm_nouveau \
+          # pkg.devkitpro.org sometimes answers 403 to shared CI addresses, so retry with a pause
+          retry() {
+            for i in 1 2 3 4 5 6; do
+              "$@" && return 0
+              echo "attempt $i failed, waiting $((i * 30))s"
+              sleep $((i * 30))
+            done
+            return 1
+          }
+          retry dkp-pacman -Syu --noconfirm
+          retry dkp-pacman -S --noconfirm switch-dev switch-sdl2 switch-mesa switch-libdrm_nouveau \
             switch-libjpeg-turbo switch-zlib switch-libogg switch-libvorbis switch-curl
           command -v git >/dev/null || (apt-get update && apt-get install -y git)
 
@@ -37,7 +47,7 @@ jobs:
           source "$DEVKITPRO/switchvars.sh"
           make -f Makefile.nx -j"$(nproc)"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ioquake3nx
           path: ioquake3nx.nro
