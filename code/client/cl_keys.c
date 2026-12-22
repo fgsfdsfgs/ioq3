@@ -1133,6 +1133,73 @@ static void Key_CompleteBind( char *args, int argNum )
 	}
 }
 
+#ifdef __SWITCH__
+// Controller layout for keys that have no binding yet, so a q3config.cfg copied
+// over from the PC version (which has no controller binds) still gets working
+// controls. Keep in sync with misc/switch/baseq3/q3config.cfg.
+static const struct { const char *key; const char *cmd; } switchPadBinds[] = {
+	{ "PAD0_X",               "+button3" },
+	{ "PAD0_Y",               "+button2" },
+	{ "PAD0_BACK",            "+scores" },
+	{ "PAD0_START",           "togglemenu" },
+	{ "PAD0_LEFTSHOULDER",    "+movedown" },
+	{ "PAD0_DPAD_UP",         "+zoom" },
+	{ "PAD0_DPAD_LEFT",       "weapprev" },
+	{ "PAD0_DPAD_RIGHT",      "weapnext" },
+	{ "PAD0_LEFTSTICK_LEFT",  "+moveleft" },
+	{ "PAD0_LEFTSTICK_RIGHT", "+moveright" },
+	{ "PAD0_LEFTSTICK_UP",    "+forward" },
+	{ "PAD0_LEFTSTICK_DOWN",  "+back" },
+	{ "PAD0_RIGHTSTICK_LEFT", "+left" },
+	{ "PAD0_RIGHTSTICK_RIGHT","+right" },
+	{ "PAD0_RIGHTSTICK_UP",   "+lookup" },
+	{ "PAD0_RIGHTSTICK_DOWN", "+lookdown" },
+	{ "PAD0_LEFTTRIGGER",     "+moveup" },
+	{ "PAD0_RIGHTTRIGGER",    "+attack" },
+};
+
+/*
+===================
+Key_SwitchPadBinds_f
+
+Binds the controller layout to every controller key that has no binding.
+Without arguments it only does this once per config (nx_padbinds is saved
+with it), so keys the player unbinds later stay unbound. "force" skips that
+check; it runs after default.cfg so Setup > Defaults restores the layout.
+===================
+*/
+static void Key_SwitchPadBinds_f( void ) {
+	cvar_t *done = Cvar_Get( "nx_padbinds", "0", CVAR_ARCHIVE );
+	qboolean force = ( Cmd_Argc() > 1 && !Q_stricmp( Cmd_Argv( 1 ), "force" ) );
+	int i;
+
+	if ( done->integer && !force ) {
+		return;
+	}
+
+	for ( i = 0; i < ARRAY_LEN( switchPadBinds ); i++ ) {
+		char *current;
+		int k = Key_StringToKeynum( (char *)switchPadBinds[i].key );
+
+		if ( k < 0 ) {
+			continue;
+		}
+		current = Key_GetBinding( k );
+		if ( current && current[0] ) {
+			continue;
+		}
+		Key_SetBinding( k, switchPadBinds[i].cmd );
+	}
+
+	if ( !force ) {
+		// The original game wrote in_joystick 0 into its configs, which would
+		// keep the controller from ever being opened.
+		Cvar_Set( "in_joystick", "1" );
+		Cvar_Set( "nx_padbinds", "1" );
+	}
+}
+#endif
+
 /*
 ===================
 CL_InitKeyCommands
@@ -1146,6 +1213,9 @@ void CL_InitKeyCommands( void ) {
 	Cmd_SetCommandCompletionFunc( "unbind", Key_CompleteUnbind );
 	Cmd_AddCommand ("unbindall",Key_Unbindall_f);
 	Cmd_AddCommand ("bindlist",Key_Bindlist_f);
+#ifdef __SWITCH__
+	Cmd_AddCommand ("nx_padbinds",Key_SwitchPadBinds_f);
+#endif
 }
 
 /*

@@ -3548,7 +3548,12 @@ void CL_Init( void ) {
 	cl_packetdup = Cvar_Get ("cl_packetdup", "1", CVAR_ARCHIVE );
 
 	cl_run = Cvar_Get ("cl_run", "1", CVAR_ARCHIVE);
+#ifdef __SWITCH__
+	// controller defaults on Switch match misc/switch/baseq3/q3config.cfg
+	cl_sensitivity = Cvar_Get ("sensitivity", "30", CVAR_ARCHIVE);
+#else
 	cl_sensitivity = Cvar_Get ("sensitivity", "5", CVAR_ARCHIVE);
+#endif
 	cl_mouseAccel = Cvar_Get ("cl_mouseAccel", "0", CVAR_ARCHIVE);
 	cl_freelook = Cvar_Get( "cl_freelook", "1", CVAR_ARCHIVE );
 
@@ -3581,7 +3586,11 @@ void CL_Init( void ) {
 	// if the cgame hasn't been started
 	Cvar_Get ("cg_autoswitch", "1", CVAR_ARCHIVE);
 
+#ifdef __SWITCH__
+	m_pitch = Cvar_Get ("m_pitch", "-0.022", CVAR_ARCHIVE);
+#else
 	m_pitch = Cvar_Get ("m_pitch", "0.022", CVAR_ARCHIVE);
+#endif
 	m_yaw = Cvar_Get ("m_yaw", "0.022", CVAR_ARCHIVE);
 	m_forward = Cvar_Get ("m_forward", "0.25", CVAR_ARCHIVE);
 	m_side = Cvar_Get ("m_side", "0.25", CVAR_ARCHIVE);
@@ -3592,11 +3601,20 @@ void CL_Init( void ) {
 	m_filter = Cvar_Get ("m_filter", "0", CVAR_ARCHIVE);
 #endif
 
+#ifdef __SWITCH__
+	j_pitch =        Cvar_Get ("j_pitch",        "0.005", CVAR_ARCHIVE);
+	j_yaw =          Cvar_Get ("j_yaw",          "-0.0065", CVAR_ARCHIVE);
+#else
 	j_pitch =        Cvar_Get ("j_pitch",        "0.022", CVAR_ARCHIVE);
 	j_yaw =          Cvar_Get ("j_yaw",          "-0.022", CVAR_ARCHIVE);
+#endif
 	j_forward =      Cvar_Get ("j_forward",      "-0.25", CVAR_ARCHIVE);
 	j_side =         Cvar_Get ("j_side",         "0.25", CVAR_ARCHIVE);
+#ifdef __SWITCH__
+	j_up =           Cvar_Get ("j_up",           "0.25", CVAR_ARCHIVE);
+#else
 	j_up =           Cvar_Get ("j_up",           "0", CVAR_ARCHIVE);
+#endif
 
 	j_pitch_axis =   Cvar_Get ("j_pitch_axis",   "3", CVAR_ARCHIVE);
 	j_yaw_axis =     Cvar_Get ("j_yaw_axis",     "2", CVAR_ARCHIVE);

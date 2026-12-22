@@ -290,6 +290,14 @@ void Cmd_Exec_f( void ) {
 	if (!quiet)
 		Com_Printf ("execing %s\n", filename);
 	
+#ifdef __SWITCH__
+	// default.cfg in pak0.pk3 only binds a keyboard and mouse. Text is inserted at
+	// the front of the buffer, so this runs after default.cfg and adds the
+	// controller layout (see Key_SwitchPadBinds_f in cl_keys.c).
+	if (!Q_stricmp(filename, "default.cfg"))
+		Cbuf_InsertText ("nx_padbinds force\n");
+#endif
+
 	Cbuf_InsertText (f.c);
 
 	FS_FreeFile (f.v);

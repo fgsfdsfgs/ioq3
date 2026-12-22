@@ -2385,6 +2385,11 @@ void Com_ExecuteCfg(void)
 		// skip the q3config.cfg and autoexec.cfg if "safe" is on the command line
 		Cbuf_ExecuteText(EXEC_NOW, "exec " Q3CONFIG_CFG "\n");
 		Cbuf_Execute();
+#ifdef __SWITCH__
+		// a q3config.cfg copied over from the PC version has no controller binds
+		Cbuf_ExecuteText(EXEC_NOW, "nx_padbinds\n");
+		Cbuf_Execute();
+#endif
 		Cbuf_ExecuteText(EXEC_NOW, "exec autoexec.cfg\n");
 		Cbuf_Execute();
 	}

@@ -7,7 +7,8 @@ A Nintendo Switch port of ioquake3 with controller improvements, aim assist and 
 1. On your SD card, create the folder `sd:/switch/quake3`.
 2. Copy `ioquake3nx.nro` into that folder.
 3. Copy your `baseq3` folder (containing `pak0.pk3`) into the same folder.
-4. Launch it from the Homebrew Menu, or from a forwarder.
+4. If your `baseq3` folder came from a PC install, delete `baseq3/q3config.cfg` to fix any issues.
+5. Launch it from the Homebrew Menu, or from a forwarder.
 
 ```
 sd:/switch/quake3/
