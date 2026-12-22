@@ -3587,7 +3587,7 @@ void CL_Init( void ) {
 	Cvar_Get ("cg_autoswitch", "1", CVAR_ARCHIVE);
 
 #ifdef __SWITCH__
-	m_pitch = Cvar_Get ("m_pitch", "-0.022", CVAR_ARCHIVE);
+	m_pitch = Cvar_Get ("m_pitch", "0.022", CVAR_ARCHIVE);
 #else
 	m_pitch = Cvar_Get ("m_pitch", "0.022", CVAR_ARCHIVE);
 #endif

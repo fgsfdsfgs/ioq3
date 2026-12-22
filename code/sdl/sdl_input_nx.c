@@ -51,10 +51,23 @@ static cvar_t *in_gyromouse_pitch    = NULL; // Negative values invert
 static cvar_t *in_gyromouse_yaw      = NULL; // Negative values invert
 static cvar_t *in_gyromouse_pitch_ui = NULL; // Negative values invert (in-menu)
 static cvar_t *in_gyromouse_yaw_ui   = NULL; // Negative values invert (in-menu)
-static cvar_t *in_gyromouse_yaw_axis     = NULL; // 0 = .y is yaw, 1 = .z is yaw
+static cvar_t *in_gyromouse_yaw_axis     = NULL; // 0 = .y is yaw, 1 = .z is yaw, 2 = around gravity (any hold)
 static cvar_t *in_gyromouse_debug    = NULL;
 static HidSixAxisSensorHandle sixAxisSensorHandles[4];
 static PadState gyroPad;
+
+#define GYRO_SAMPLES        16
+#define GYRO_REFERENCE_FPS  60.0f
+
+extern float cl_gyroX, cl_gyroY;
+
+static cvar_t *in_gyromouse_deadzone = NULL; // resting drift to ignore, in turns per second
+static u64 gyroLastSample = 0;
+static qboolean gyroHaveLast = qfalse;
+static float gyroUp[3];          // which way is up in the sensor's own axes
+static qboolean gyroHaveUp = qfalse;
+static int gyroHandle = -1;
+static float gyroUiX = 0.0f, gyroUiY = 0.0f;
 
 // true while keyboard/mouse was the last input used; read by the aim assist
 qboolean in_kbmActive = qfalse;
@@ -755,6 +768,32 @@ static void IN_ProcessLeftStick( int rawX, int rawY, int *outX, int *outY )
 
 /*
 ===============
+IN_RepeatWhileHeld
+
+Sends a key (or a typed character) again while a button stays held: after
+350 ms, then every 50 ms. It only starts if the press itself was seen here.
+===============
+*/
+static void IN_RepeatWhileHeld( qboolean *armed, int *next, qboolean down, qboolean changed, int key, qboolean isChar )
+{
+	if ( changed ) {
+		*armed = down;
+		*next = Sys_Milliseconds( ) + 350;
+	} else if ( *armed && down ) {
+		const int now = Sys_Milliseconds( );
+
+		if ( now >= *next ) {
+			if ( isChar )
+				Com_QueueEvent( in_eventTime, SE_CHAR, key, 0, 0, NULL );
+			else
+				Com_QueueEvent( in_eventTime, SE_KEY, key, qtrue, 0, NULL );
+			*next = now + 50;
+		}
+	}
+}
+
+/*
+===============
 IN_GamepadMove
 ===============
 */
@@ -770,7 +809,8 @@ static void IN_GamepadMove( void )
 
 	SDL_GameControllerUpdate();
 
-	if ( !menuActive )
+	// the stick scrolls the console while it is open, so it must not also walk you around
+	if ( !menuActive && !( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) )
 		IN_ProcessLeftStick( SDL_GameControllerGetAxis( gamepad, SDL_CONTROLLER_AXIS_LEFTX ),
 							 SDL_GameControllerGetAxis( gamepad, SDL_CONTROLLER_AXIS_LEFTY ),
 							 &leftStick[0], &leftStick[1] );
@@ -909,43 +949,96 @@ static void IN_GamepadMove( void )
 		int mousedx = stick_state.oldaaxes[0];
 		int mousedy = stick_state.oldaaxes[1];
 
-		if (abs(mousedx) > 32 || abs(mousedy) > 32)
+		if ( !( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) && ( abs(mousedx) > 32 || abs(mousedy) > 32 ) )
 			Com_QueueEvent( in_eventTime, SE_MOUSE, mousedx / 4096, mousedy / 4096, 0, NULL );
 
 		// NOTE: A-B and X-Y are swapped in switch-sdl2, so keep this in mind when reading this code
-		// A and B act as mouse clicks, X as enter (in case you want to control the menu using the d-pad)
+		// Same as the console: A is enter (it uses whatever is highlighted), X is backspace,
+		// and B goes back. (While the console is open it handles these itself.)
 		if (changed[SDL_CONTROLLER_BUTTON_A])
 			Com_QueueEvent( in_eventTime, SE_KEY, K_MOUSE2, stick_state.buttons[SDL_CONTROLLER_BUTTON_A], 0, NULL );
-		if (changed[SDL_CONTROLLER_BUTTON_B])
-			Com_QueueEvent( in_eventTime, SE_KEY, K_MOUSE1, stick_state.buttons[SDL_CONTROLLER_BUTTON_B], 0, NULL );
-		if (changed[SDL_CONTROLLER_BUTTON_Y])
-			Com_QueueEvent( in_eventTime, SE_KEY, K_ENTER, stick_state.buttons[SDL_CONTROLLER_BUTTON_Y], 0, NULL );
+		if (!( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) && changed[SDL_CONTROLLER_BUTTON_B])
+			Com_QueueEvent( in_eventTime, SE_KEY, K_ENTER, stick_state.buttons[SDL_CONTROLLER_BUTTON_B], 0, NULL );
+		if (!( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) && changed[SDL_CONTROLLER_BUTTON_Y] && stick_state.buttons[SDL_CONTROLLER_BUTTON_Y])
+			Com_QueueEvent( in_eventTime, SE_CHAR, CTRL('h'), 0, 0, NULL );
 
 		// Y to bring up console
 		if (changed[SDL_CONTROLLER_BUTTON_X])
 			Com_QueueEvent( in_eventTime, SE_KEY, K_CONSOLE, stick_state.buttons[SDL_CONTROLLER_BUTTON_X], 0, NULL );
 
 		// show OSK if L is pressed in a menu
-		if (changed[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] && stick_state.buttons[SDL_CONTROLLER_BUTTON_LEFTSHOULDER])
+		// (the console branch below handles L and R while the console is open)
+		if (!( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) && changed[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] && stick_state.buttons[SDL_CONTROLLER_BUTTON_LEFTSHOULDER])
 			IN_ShowOSK_f( );
-		// use R to delete characters in menu fields
-		if (changed[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] && stick_state.buttons[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER])
-			Com_QueueEvent( in_eventTime, SE_CHAR, CTRL('h'), 0, 0, NULL );
-		// use dpad to control menu cursor
-		if (changed[SDL_CONTROLLER_BUTTON_DPAD_UP])
+		// R turns the Joy-Con pointer on or off
+		if (!( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) && changed[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] && stick_state.buttons[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER])
+			Cmd_ExecuteString( "togglepointer" );
+		// RT is a left click
+		{
+			static qboolean zrDown = qfalse;
+			const qboolean zr = SDL_GameControllerGetAxis( gamepad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT ) > 16384;
+
+			if (Key_GetCatcher( ) & KEYCATCH_CONSOLE)
+			{
+				if (zrDown)
+				{
+					Com_QueueEvent( in_eventTime, SE_KEY, K_MOUSE1, qfalse, 0, NULL );
+					zrDown = qfalse;
+				}
+			}
+			else if (zr != zrDown)
+			{
+				Com_QueueEvent( in_eventTime, SE_KEY, K_MOUSE1, zr, 0, NULL );
+				zrDown = zr;
+			}
+		}
+		// use dpad to control menu cursor (not while the console is open)
+		if (!( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) && changed[SDL_CONTROLLER_BUTTON_DPAD_UP])
 			Com_QueueEvent( in_eventTime, SE_KEY, K_UPARROW, stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_UP], 0, NULL );
-		if (changed[SDL_CONTROLLER_BUTTON_DPAD_DOWN])
+		if (!( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) && changed[SDL_CONTROLLER_BUTTON_DPAD_DOWN])
 			Com_QueueEvent( in_eventTime, SE_KEY, K_DOWNARROW, stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_DOWN], 0, NULL );
-		if (changed[SDL_CONTROLLER_BUTTON_DPAD_LEFT])
+		if (!( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) && changed[SDL_CONTROLLER_BUTTON_DPAD_LEFT])
 			Com_QueueEvent( in_eventTime, SE_KEY, K_LEFTARROW, stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_LEFT], 0, NULL );
-		if (changed[SDL_CONTROLLER_BUTTON_DPAD_RIGHT])
+		if (!( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) && changed[SDL_CONTROLLER_BUTTON_DPAD_RIGHT])
 			Com_QueueEvent( in_eventTime, SE_KEY, K_RIGHTARROW, stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_RIGHT], 0, NULL );
+
+		// holding the d-pad or X keeps going, like in the console
+		if (!( Key_GetCatcher( ) & KEYCATCH_CONSOLE ))
+		{
+			static qboolean armed[5];
+			static int next[5];
+
+			IN_RepeatWhileHeld( &armed[0], &next[0], stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_UP], changed[SDL_CONTROLLER_BUTTON_DPAD_UP], K_UPARROW, qfalse );
+			IN_RepeatWhileHeld( &armed[1], &next[1], stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_DOWN], changed[SDL_CONTROLLER_BUTTON_DPAD_DOWN], K_DOWNARROW, qfalse );
+			IN_RepeatWhileHeld( &armed[2], &next[2], stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_LEFT], changed[SDL_CONTROLLER_BUTTON_DPAD_LEFT], K_LEFTARROW, qfalse );
+			IN_RepeatWhileHeld( &armed[3], &next[3], stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_RIGHT], changed[SDL_CONTROLLER_BUTTON_DPAD_RIGHT], K_RIGHTARROW, qfalse );
+			IN_RepeatWhileHeld( &armed[4], &next[4], stick_state.buttons[SDL_CONTROLLER_BUTTON_Y], changed[SDL_CONTROLLER_BUTTON_Y], CTRL('h'), qtrue );
+		}
 	}
 	else
 	{
-		// In-game, dpad down to open console
+		// In-game, dpad down opens the console and Y closes it
+		// (while it is open, down is the next command)
+		static qboolean downOpened = qfalse;
+
 		if (changed[SDL_CONTROLLER_BUTTON_DPAD_DOWN])
-			Com_QueueEvent( in_eventTime, SE_KEY, K_CONSOLE, stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_DOWN], 0, NULL );
+		{
+			if (stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_DOWN])
+			{
+				if (!( Key_GetCatcher( ) & KEYCATCH_CONSOLE ))
+				{
+					Com_QueueEvent( in_eventTime, SE_KEY, K_CONSOLE, qtrue, 0, NULL );
+					downOpened = qtrue;
+				}
+			}
+			else if (downOpened)
+			{
+				Com_QueueEvent( in_eventTime, SE_KEY, K_CONSOLE, qfalse, 0, NULL );
+				downOpened = qfalse;
+			}
+		}
+		if (( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) && changed[SDL_CONTROLLER_BUTTON_X])
+			Com_QueueEvent( in_eventTime, SE_KEY, K_CONSOLE, stick_state.buttons[SDL_CONTROLLER_BUTTON_X], 0, NULL );
 	}
 
 	if (Key_GetCatcher( ) & KEYCATCH_CONSOLE)
@@ -953,19 +1046,126 @@ static void IN_GamepadMove( void )
 		// in console: L to show OSK, R to delete
 		if (changed[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] && stick_state.buttons[SDL_CONTROLLER_BUTTON_LEFTSHOULDER])
 			IN_ShowOSK_f( );
-		if (changed[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER])
+		if (changed[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] && stick_state.buttons[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER])
 			Com_QueueEvent( in_eventTime, SE_CHAR, CTRL('h'), 0, 0, NULL );
 		// A to enter
 		if (changed[SDL_CONTROLLER_BUTTON_B])
 			Com_QueueEvent( in_eventTime, SE_KEY, K_ENTER, stick_state.buttons[SDL_CONTROLLER_BUTTON_B], 0, NULL );
-		// dpad up to scroll through commands
+		// B to type a space (SDL's A; holding repeats)
+		{
+			static qboolean armedSpace = qfalse;
+			static int nextSpace = 0;
+
+			if (changed[SDL_CONTROLLER_BUTTON_A] && stick_state.buttons[SDL_CONTROLLER_BUTTON_A])
+				Com_QueueEvent( in_eventTime, SE_CHAR, ' ', 0, 0, NULL );
+			IN_RepeatWhileHeld( &armedSpace, &nextSpace, stick_state.buttons[SDL_CONTROLLER_BUTTON_A], changed[SDL_CONTROLLER_BUTTON_A], ' ', qtrue );
+		}
+		// X to backspace (SDL's Y, since X and Y are swapped in switch-sdl2)
+		if (changed[SDL_CONTROLLER_BUTTON_Y] && stick_state.buttons[SDL_CONTROLLER_BUTTON_Y])
+			Com_QueueEvent( in_eventTime, SE_CHAR, CTRL('h'), 0, 0, NULL );
+		// holding X keeps deleting
+		{
+			static int nextBackspace = 0;
+
+			if (stick_state.buttons[SDL_CONTROLLER_BUTTON_Y])
+			{
+				const int now = Sys_Milliseconds( );
+
+				if (changed[SDL_CONTROLLER_BUTTON_Y])
+					nextBackspace = now + 350;
+				else if (now >= nextBackspace)
+				{
+					Com_QueueEvent( in_eventTime, SE_CHAR, CTRL('h'), 0, 0, NULL );
+					nextBackspace = now + 50;
+				}
+			}
+		}
+		// dpad up/down to go through previous commands
 		if (changed[SDL_CONTROLLER_BUTTON_DPAD_UP])
 			Com_QueueEvent( in_eventTime, SE_KEY, K_UPARROW, stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_UP], 0, NULL );
-		// left/right to scroll console log
-		if (changed[SDL_CONTROLLER_BUTTON_DPAD_LEFT])
-			Com_QueueEvent( in_eventTime, SE_KEY, K_PGUP, stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_LEFT], 0, NULL );
-		if (changed[SDL_CONTROLLER_BUTTON_DPAD_RIGHT])
-			Com_QueueEvent( in_eventTime, SE_KEY, K_PGDN, stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_RIGHT], 0, NULL );
+		if (changed[SDL_CONTROLLER_BUTTON_DPAD_DOWN])
+			Com_QueueEvent( in_eventTime, SE_KEY, K_DOWNARROW, stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_DOWN], 0, NULL );
+		// holding up or down keeps going (only if it was pressed while the console was
+		// open, so the press that opened the console does not start it)
+		{
+			static qboolean armedUp = qfalse, armedDown = qfalse;
+			static int nextHistory = 0;
+
+			if (changed[SDL_CONTROLLER_BUTTON_DPAD_UP])
+				armedUp = stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_UP];
+			if (changed[SDL_CONTROLLER_BUTTON_DPAD_DOWN])
+				armedDown = stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_DOWN];
+
+			if (armedUp != armedDown)
+			{
+				const int now = Sys_Milliseconds( );
+
+				if (changed[SDL_CONTROLLER_BUTTON_DPAD_UP] || changed[SDL_CONTROLLER_BUTTON_DPAD_DOWN])
+					nextHistory = now + 350;
+				else if (now >= nextHistory)
+				{
+					Com_QueueEvent( in_eventTime, SE_KEY, armedUp ? K_UPARROW : K_DOWNARROW, qtrue, 0, NULL );
+					nextHistory = now + 50;
+				}
+			}
+		}
+		// left/right to move the cursor along the line being typed (holding repeats)
+		{
+			static int nextRepeat = 0;
+			qboolean left = stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_LEFT];
+			qboolean right = stick_state.buttons[SDL_CONTROLLER_BUTTON_DPAD_RIGHT];
+
+			if (changed[SDL_CONTROLLER_BUTTON_DPAD_LEFT])
+				Com_QueueEvent( in_eventTime, SE_KEY, K_LEFTARROW, left, 0, NULL );
+			if (changed[SDL_CONTROLLER_BUTTON_DPAD_RIGHT])
+				Com_QueueEvent( in_eventTime, SE_KEY, K_RIGHTARROW, right, 0, NULL );
+
+			if (left != right)
+			{
+				int now = Sys_Milliseconds( );
+
+				if (changed[SDL_CONTROLLER_BUTTON_DPAD_LEFT] || changed[SDL_CONTROLLER_BUTTON_DPAD_RIGHT])
+					nextRepeat = now + 350;
+				else if (now >= nextRepeat)
+				{
+					Com_QueueEvent( in_eventTime, SE_KEY, left ? K_LEFTARROW : K_RIGHTARROW, qtrue, 0, NULL );
+					nextRepeat = now + 50;
+				}
+			}
+		}
+		// ZL/ZR to scroll the console log
+		{
+			static qboolean zlHeld = qfalse, zrHeld = qfalse;
+			qboolean zl = SDL_GameControllerGetAxis( gamepad, SDL_CONTROLLER_AXIS_TRIGGERLEFT ) > 16384;
+			qboolean zr = SDL_GameControllerGetAxis( gamepad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT ) > 16384;
+
+			if (zl != zlHeld)
+				Com_QueueEvent( in_eventTime, SE_KEY, K_PGUP, zlHeld = zl, 0, NULL );
+			if (zr != zrHeld)
+				Com_QueueEvent( in_eventTime, SE_KEY, K_PGDN, zrHeld = zr, 0, NULL );
+		}
+		// left stick up/down to scroll the console log, faster the further you push
+		{
+			static int nextScroll = 0;
+			const int sy = SDL_GameControllerGetAxis( gamepad, SDL_CONTROLLER_AXIS_LEFTY );
+			const int mag = abs( sy );
+
+			if (mag > 12000)
+			{
+				const int now = Sys_Milliseconds( );
+
+				if (now >= nextScroll)
+				{
+					const int key = ( sy < 0 ) ? K_PGUP : K_PGDN;
+
+					Com_QueueEvent( in_eventTime, SE_KEY, key, qtrue, 0, NULL );
+					Com_QueueEvent( in_eventTime, SE_KEY, key, qfalse, 0, NULL );
+					nextScroll = now + 130 - ( mag - 12000 ) * 110 / 20768;
+				}
+			}
+			else
+				nextScroll = 0;
+		}
 	}
 }
 
@@ -1182,6 +1382,103 @@ static void IN_JoyMove( void )
 
 /*
 ===============
+Touchscreen
+
+The menus only take relative mouse movement, so a tap is turned into a move
+to the top left corner (the cursor can't go past it) followed by a move out to
+where the finger is, then a left click. Taps do nothing outside the menus.
+===============
+*/
+static cvar_t *in_touchBias = NULL;
+static cvar_t *in_touchDebug = NULL;
+static qboolean touchHeld = qfalse;
+static int touchLastX = -1, touchLastY = -1;
+static int touchLastActive = -10000; // when the screen was last touched, in ms
+
+static void IN_TouchCursor( float fx, float fy, qboolean log )
+{
+	const float vw = (float)cls.glconfig.vidWidth;
+	const float vh = (float)cls.glconfig.vidHeight;
+	float cx, cy, bias = 0.0f;
+
+	if ( vw <= 0.0f || vh <= 0.0f ) {
+		if ( in_touchDebug->integer ) {
+			Com_Printf( "touch: no screen size yet\n" );
+		}
+		return;
+	}
+
+	if ( in_touchBias->integer && vw * 480.0f > vh * 640.0f ) {
+		// 4:3 menus centred on a wide screen, with the cursor allowed to
+		// reach into the bars at the sides
+		const float scale = vh / 480.0f;
+		const float px = 0.5f * ( vw - vh * ( 640.0f / 480.0f ) );
+
+		bias = px / scale;
+		cx = ( fx * vw - px ) / scale;
+	} else {
+		cx = fx * 640.0f;
+	}
+	cy = fy * 480.0f;
+
+	if ( log && in_touchDebug->integer ) {
+		Com_Printf( "touch: screen %dx%d, cursor %d, %d (bias %d)\n", (int)vw, (int)vh, (int)( cx + 0.5f ), (int)( cy + 0.5f ), (int)bias );
+	}
+
+	// These go straight to the menu instead of through the event queue, which adds
+	// up mouse events that follow each other and would cancel the move to the corner.
+	CL_MouseEvent( -4096, -4096, in_eventTime );
+	CL_MouseEvent( (int)floorf( cx + bias + 0.5f ), (int)floorf( cy + 0.5f ), in_eventTime );
+}
+
+// reads the touch screen straight from the console (1280x720 in handheld mode)
+static void IN_PollTouch( void )
+{
+	HidTouchScreenState state;
+	const int catcher = Key_GetCatcher( );
+	const qboolean menu = ( catcher & KEYCATCH_UI ) && !( catcher & KEYCATCH_CONSOLE );
+
+	memset( &state, 0, sizeof( state ) );
+	if ( hidGetTouchScreenStates( &state, 1 ) == 0 ) {
+		return;
+	}
+
+	if ( state.count > 0 || touchHeld ) {
+		touchLastActive = Sys_Milliseconds( );
+	}
+
+	if ( state.count > 0 ) {
+		const int tx = (int)state.touches[0].x;
+		const int ty = (int)state.touches[0].y;
+
+		if ( !touchHeld ) {
+			if ( !menu ) {
+				return;
+			}
+			touchHeld = qtrue;
+			touchLastX = tx;
+			touchLastY = ty;
+			if ( in_touchDebug->integer ) {
+				Com_Printf( "touch: %d, %d\n", tx, ty );
+			}
+			// the finger only points; the click happens when it lifts
+			IN_TouchCursor( tx / 1280.0f, ty / 720.0f, qtrue );
+		} else if ( menu && abs( tx - touchLastX ) + abs( ty - touchLastY ) >= 3 ) {
+			touchLastX = tx;
+			touchLastY = ty;
+			IN_TouchCursor( tx / 1280.0f, ty / 720.0f, qfalse );
+		}
+	} else if ( touchHeld ) {
+		touchHeld = qfalse;
+		if ( menu ) {
+			Com_QueueEvent( in_eventTime, SE_KEY, K_MOUSE1, qtrue, 0, NULL );
+			Com_QueueEvent( in_eventTime, SE_KEY, K_MOUSE1, qfalse, 0, NULL );
+		}
+	}
+}
+
+/*
+===============
 IN_ProcessEvents
 ===============
 */
@@ -1284,9 +1581,22 @@ static void IN_ProcessEvents( void )
 				}
 				break;
 
+			case SDL_FINGERDOWN:
+			case SDL_FINGERMOTION:
+			case SDL_FINGERUP:
+				// touches are read in IN_PollTouch
+				break;
+
 			case SDL_MOUSEMOTION:
-				// touchscreen taps are reported as mouse events too; they don't count
-				if( e.motion.which != SDL_TOUCH_MOUSEID && ( e.motion.xrel || e.motion.yrel ) )
+				// touches are handled above; SDL's mouse copies of them are dropped
+				if( in_touchDebug->integer > 1 )
+					Com_Printf( "mouse motion: which %u, rel %d, %d\n", (unsigned int)e.motion.which, e.motion.xrel, e.motion.yrel );
+				if( e.motion.which == SDL_TOUCH_MOUSEID )
+					break;
+				// the console can also report touches as a mouse; ignore those
+				if( Sys_Milliseconds( ) - touchLastActive < 300 )
+					break;
+				if( e.motion.xrel || e.motion.yrel )
 					in_kbmActive = qtrue;
 				if( mouseActive )
 				{
@@ -1300,8 +1610,11 @@ static void IN_ProcessEvents( void )
 			case SDL_MOUSEBUTTONUP:
 				{
 					int b;
-					if( e.button.which != SDL_TOUCH_MOUSEID )
-						in_kbmActive = qtrue;
+					if( in_touchDebug->integer > 1 )
+						Com_Printf( "mouse button: which %u, button %d\n", (unsigned int)e.button.which, (int)e.button.button );
+					if( e.button.which == SDL_TOUCH_MOUSEID || Sys_Milliseconds( ) - touchLastActive < 300 )
+						break;
+					in_kbmActive = qtrue;
 					switch( e.button.button )
 					{
 						case SDL_BUTTON_LEFT:   b = K_MOUSE1;     break;
@@ -1413,47 +1726,174 @@ IN_ProcessGyro
 */
 void IN_ProcessGyro( void )
 {
-  if( in_gyromouse->integer ) {
-    HidSixAxisSensorState sixaxis = { 0 };
-    u32 style;
+  HidSixAxisSensorState states[GYRO_SAMPLES];
+  const HidSixAxisSensorState *latest = NULL;
+  double yawAngle = 0.0, pitchAngle = 0.0, elapsed = 0.0;
+  float yawCounts, pitchCounts;
+  qboolean menu;
+  u32 style;
+  int handle = -1;
+  size_t count, i;
+  u64 newest = 0;
 
-    padUpdate(&gyroPad);
-    style = padGetStyleSet(&gyroPad);
+  if( !in_gyromouse->integer ) {
+    gyroHaveLast = qfalse;
+    return;
+  }
 
-    if ( style & HidNpadStyleTag_NpadHandheld )
-      hidGetSixAxisSensorStates(sixAxisSensorHandles[3], &sixaxis, 1);
-    else if ( style & HidNpadStyleTag_NpadFullKey )
-      hidGetSixAxisSensorStates(sixAxisSensorHandles[2], &sixaxis, 1);
-    else if ( style & HidNpadStyleTag_NpadJoyDual ) {
-      // prefer the right Joy-Con, fall back to the left one
-      if ( padGetAttributes(&gyroPad) & HidNpadAttribute_IsRightConnected )
-        hidGetSixAxisSensorStates(sixAxisSensorHandles[1], &sixaxis, 1);
-      else
-        hidGetSixAxisSensorStates(sixAxisSensorHandles[0], &sixaxis, 1);
+  padUpdate(&gyroPad);
+  style = padGetStyleSet(&gyroPad);
+
+  if ( style & HidNpadStyleTag_NpadHandheld )
+    handle = 3;
+  else if ( style & HidNpadStyleTag_NpadFullKey )
+    handle = 2;
+  else if ( style & HidNpadStyleTag_NpadJoyDual ) {
+    // prefer the right Joy-Con, fall back to the left one
+    handle = ( padGetAttributes(&gyroPad) & HidNpadAttribute_IsRightConnected ) ? 1 : 0;
+  }
+
+  if ( handle < 0 ) {
+    gyroHaveLast = qfalse;
+    return;
+  }
+
+  count = hidGetSixAxisSensorStates(sixAxisSensorHandles[handle], states, GYRO_SAMPLES);
+  if ( count == 0 )
+    return;
+
+  for ( i = 0; i < count; i++ ) {
+    if ( states[i].sampling_number >= newest ) {
+      newest = states[i].sampling_number;
+      latest = &states[i];
+    }
+  }
+
+  // first reading, or a different controller or sensor: start from now
+  // instead of replaying whatever the sensor had buffered
+  if ( !gyroHaveLast || handle != gyroHandle || newest < gyroLastSample ) {
+    gyroHaveLast = qtrue;
+    gyroHaveUp = qfalse;
+    gyroHandle = handle;
+    gyroLastSample = newest;
+    return;
+  }
+
+  if ( in_gyromouse_debug->integer && latest ) {
+    Com_Printf("Gyroscope:        x=% .4f, y=% .4f, z=% .4f\n", latest->angular_velocity.x, latest->angular_velocity.y, latest->angular_velocity.z);
+  }
+
+  // add up every sample since the last frame, weighted by how long each lasted,
+  // instead of using only the newest one
+  for ( i = 0; i < count; i++ ) {
+    const HidSixAxisSensorState *st = &states[i];
+    double dt;
+
+    if ( st->sampling_number <= gyroLastSample )
+      continue;
+
+    dt = (double)st->delta_time * 1e-9;
+    if ( dt <= 0.0 || dt > 0.05 )
+      dt = 0.005;
+
+    float yawRate;
+
+    // keep track of which way is up: held still the accelerometer reads
+    // straight up, while the controller is being swung it is unreliable, so
+    // the last good direction is kept
+    {
+      const float ax = st->acceleration.x, ay = st->acceleration.y, az = st->acceleration.z;
+      const float amag = sqrtf( ax * ax + ay * ay + az * az );
+
+      if ( amag > 0.85f && amag < 1.15f ) {
+        float len;
+
+        if ( !gyroHaveUp ) {
+          gyroUp[0] = ax / amag;
+          gyroUp[1] = ay / amag;
+          gyroUp[2] = az / amag;
+          gyroHaveUp = qtrue;
+        } else {
+          gyroUp[0] = 0.8f * gyroUp[0] + 0.2f * ax / amag;
+          gyroUp[1] = 0.8f * gyroUp[1] + 0.2f * ay / amag;
+          gyroUp[2] = 0.8f * gyroUp[2] + 0.2f * az / amag;
+          len = sqrtf( gyroUp[0] * gyroUp[0] + gyroUp[1] * gyroUp[1] + gyroUp[2] * gyroUp[2] );
+          if ( len > 0.0001f ) {
+            gyroUp[0] /= len;
+            gyroUp[1] /= len;
+            gyroUp[2] /= len;
+          }
+        }
+      }
     }
 
-    if ( in_gyromouse_debug->integer ) {
-      Com_Printf("Gyroscope:        x=% .4f, y=% .4f, z=% .4f\n", sixaxis.angular_velocity.x, sixaxis.angular_velocity.y, sixaxis.angular_velocity.z);
-      Com_Printf("Orientation matrix:\n"
-                 "                  [ % .4f,   % .4f,   % .4f ]\n"
-                 "                  [ % .4f,   % .4f,   % .4f ]\n"
-                 "                  [ % .4f,   % .4f,   % .4f ]\n",
-                 sixaxis.direction.direction[0][0], sixaxis.direction.direction[0][1], sixaxis.direction.direction[0][2],
-                 sixaxis.direction.direction[1][0], sixaxis.direction.direction[1][1], sixaxis.direction.direction[1][2],
-                 sixaxis.direction.direction[2][0], sixaxis.direction.direction[2][1], sixaxis.direction.direction[2][2]);
-    }
+    // turning left and right is the spin around the way gravity points, so
+    // pointing the controller left or right turns the view, but rolling it
+    // like a steering wheel does not
+    // (negated: the accelerometer reads the direction gravity pulls, so this would
+    // otherwise turn the wrong way)
+    if ( in_gyromouse_yaw_axis->integer >= 2 && gyroHaveUp )
+      yawRate = -( st->angular_velocity.x * gyroUp[0] + st->angular_velocity.y * gyroUp[1] + st->angular_velocity.z * gyroUp[2] );
+    else if ( in_gyromouse_yaw_axis->integer == 1 )
+      yawRate = st->angular_velocity.z;
+    else
+      yawRate = st->angular_velocity.y;
 
-    float pitch = sixaxis.angular_velocity.x;
-    float yaw = in_gyromouse_yaw_axis->integer ? sixaxis.angular_velocity.z : sixaxis.angular_velocity.y;
-    if( clc.state == CA_DISCONNECTED || clc.state == CA_CINEMATIC || ( Key_GetCatcher( ) & KEYCATCH_UI ) ) {
-      pitch *= in_gyromouse_pitch_ui->value;
-      yaw *= in_gyromouse_yaw_ui->value;
-    } else {
-      pitch *= in_gyromouse_pitch->value;
-      yaw *= in_gyromouse_yaw->value;
-    }
+    pitchAngle += st->angular_velocity.x * dt;
+    yawAngle += yawRate * dt;
+    elapsed += dt;
+  }
 
-    Com_QueueEvent( in_eventTime, SE_MOUSE, yaw, pitch, 0, NULL );
+  gyroLastSample = newest;
+
+  if ( elapsed <= 0.0 )
+    return;
+
+  // ignore the tiny drift a resting controller reports, and fade movement in
+  // above it so there is no sudden step
+  {
+    double dead = in_gyromouse_deadzone->value;
+    double yawRate = yawAngle / elapsed;
+    double pitchRate = pitchAngle / elapsed;
+    double mag = sqrt( yawRate * yawRate + pitchRate * pitchRate );
+
+    if ( dead > 0.0 ) {
+      if ( mag <= dead ) {
+        yawAngle = pitchAngle = 0.0;
+      } else {
+        double k = ( mag - dead ) / mag;
+        yawAngle *= k;
+        pitchAngle *= k;
+      }
+    }
+  }
+
+  // angle is in turns; the speed cvars are per frame at 60fps, so the feel
+  // matches what it was but no longer depends on the frame rate
+  menu = ( clc.state == CA_DISCONNECTED || clc.state == CA_CINEMATIC || ( Key_GetCatcher( ) & KEYCATCH_UI ) );
+  if( menu ) {
+    pitchCounts = (float)( pitchAngle * GYRO_REFERENCE_FPS ) * in_gyromouse_pitch_ui->value;
+    yawCounts = (float)( yawAngle * GYRO_REFERENCE_FPS ) * in_gyromouse_yaw_ui->value;
+
+    // menus only take whole mouse counts, so carry the remainder over
+    gyroUiX += yawCounts;
+    gyroUiY += pitchCounts;
+    {
+      int dx = (int)gyroUiX;
+      int dy = (int)gyroUiY;
+
+      gyroUiX -= dx;
+      gyroUiY -= dy;
+      if ( dx || dy )
+        Com_QueueEvent( in_eventTime, SE_MOUSE, dx, dy, 0, NULL );
+    }
+  } else if ( clc.state == CA_ACTIVE ) {
+    pitchCounts = (float)( pitchAngle * GYRO_REFERENCE_FPS ) * in_gyromouse_pitch->value;
+    yawCounts = (float)( yawAngle * GYRO_REFERENCE_FPS ) * in_gyromouse_yaw->value;
+
+    // in game it goes in as fractions of a mouse count, straight to the view
+    cl_gyroX += yawCounts;
+    cl_gyroY += pitchCounts;
   }
 }
 
@@ -1468,6 +1908,168 @@ void IN_ShutdownGyro( void )
   hidStopSixAxisSensor(sixAxisSensorHandles[1]);
   hidStopSixAxisSensor(sixAxisSensorHandles[2]);
   hidStopSixAxisSensor(sixAxisSensorHandles[3]);
+}
+
+/*
+===============
+Joy-Con pointer
+
+With both Joy-Cons detached, waving the right one around moves the menu cursor
+like a Wii remote. It goes by how fast the controller is turning, so the cursor
+moves while you turn it and stays put when you stop (the Joy-Con has no sensor
+bar to find an absolute position from). Yaw is the turn around the way gravity
+points, so it works however the Joy-Con is held; pitch is the turn around one
+of the controller's own axes.
+===============
+*/
+#define POINTER_SAMPLES 16
+
+static cvar_t *in_pointer = NULL;          // 1 = right Joy-Con moves the menu cursor
+static cvar_t *in_pointer_yaw = NULL;      // menu cursor units per full turn, negative inverts
+static cvar_t *in_pointer_pitch = NULL;    // menu cursor units per full turn, negative inverts
+static cvar_t *in_pointer_pitch_axis = NULL; // sensor axis that pitch turns around: 0 = x, 1 = y
+static cvar_t *in_pointer_deadzone = NULL; // slowest turn that counts, in turns per second
+static u64 pointerLastSample = 0;
+static qboolean pointerHaveLast = qfalse;
+static qboolean pointerCmdAdded = qfalse;
+static float pointerUp[3] = { 0.0f, 0.0f, 1.0f };
+static float pointerRemX = 0.0f, pointerRemY = 0.0f;
+
+static void IN_TogglePointer_f( void )
+{
+	if ( in_pointer->integer ) {
+		Cvar_Set( "in_pointer", "0" );
+		Com_Printf( "joy-con pointer disabled\n" );
+	} else {
+		Cvar_Set( "in_pointer", "1" );
+		Com_Printf( "joy-con pointer enabled\n" );
+	}
+}
+
+static void IN_ProcessPointer( void )
+{
+	HidSixAxisSensorState states[POINTER_SAMPLES];
+	const int catcher = Key_GetCatcher( );
+	double yawTurns = 0.0, pitchTurns = 0.0, elapsed = 0.0;
+	size_t count, i;
+	u64 newest = 0;
+	int dx, dy;
+
+	if ( !in_pointer || !in_pointer->integer || !( catcher & KEYCATCH_UI ) || ( catcher & KEYCATCH_CONSOLE ) ) {
+		pointerHaveLast = qfalse;
+		return;
+	}
+
+	padUpdate( &gyroPad );
+	if ( !( padGetStyleSet( &gyroPad ) & HidNpadStyleTag_NpadJoyDual )
+		|| !( padGetAttributes( &gyroPad ) & HidNpadAttribute_IsRightConnected ) ) {
+		pointerHaveLast = qfalse;
+		return;
+	}
+
+	count = hidGetSixAxisSensorStates( sixAxisSensorHandles[1], states, POINTER_SAMPLES );
+	if ( count == 0 ) {
+		return;
+	}
+
+	for ( i = 0; i < count; i++ ) {
+		if ( states[i].sampling_number > newest ) {
+			newest = states[i].sampling_number;
+		}
+	}
+
+	// first reading: start from now instead of replaying whatever was buffered
+	if ( !pointerHaveLast || newest < pointerLastSample ) {
+		pointerHaveLast = qtrue;
+		pointerLastSample = newest;
+		return;
+	}
+
+	for ( i = 0; i < count; i++ ) {
+		const HidSixAxisSensorState *st = &states[i];
+		const float ax = st->acceleration.x, ay = st->acceleration.y, az = st->acceleration.z;
+		const float mag = sqrtf( ax * ax + ay * ay + az * az );
+		float omega[3], up, len;
+		double dt;
+
+		if ( st->sampling_number <= pointerLastSample ) {
+			continue;
+		}
+
+		dt = (double)st->delta_time * 1e-9;
+		if ( dt <= 0.0 || dt > 0.05 ) {
+			dt = 0.005;
+		}
+
+		// held still the accelerometer reads straight up; while it is being
+		// swung the reading is unreliable, so keep the last good direction
+		if ( mag > 0.85f && mag < 1.15f ) {
+			pointerUp[0] = 0.8f * pointerUp[0] + 0.2f * ax / mag;
+			pointerUp[1] = 0.8f * pointerUp[1] + 0.2f * ay / mag;
+			pointerUp[2] = 0.8f * pointerUp[2] + 0.2f * az / mag;
+			len = sqrtf( pointerUp[0] * pointerUp[0] + pointerUp[1] * pointerUp[1] + pointerUp[2] * pointerUp[2] );
+			if ( len > 0.0001f ) {
+				pointerUp[0] /= len;
+				pointerUp[1] /= len;
+				pointerUp[2] /= len;
+			}
+		}
+
+		omega[0] = st->angular_velocity.x;
+		omega[1] = st->angular_velocity.y;
+		omega[2] = st->angular_velocity.z;
+
+		// turning left is a turn counter-clockwise around up (negated: the
+		// accelerometer reads the direction gravity pulls, so the sign is reversed)
+		up = -( omega[0] * pointerUp[0] + omega[1] * pointerUp[1] + omega[2] * pointerUp[2] );
+		yawTurns += up * dt;
+		pitchTurns += omega[in_pointer_pitch_axis->integer ? 1 : 0] * dt;
+		elapsed += dt;
+	}
+
+	pointerLastSample = newest;
+
+	if ( elapsed <= 0.0 ) {
+		return;
+	}
+
+	// ignore slow drift
+	{
+		const double dead = in_pointer_deadzone->value;
+		const double yawRate = yawTurns / elapsed;
+		const double pitchRate = pitchTurns / elapsed;
+		const double mag = sqrt( yawRate * yawRate + pitchRate * pitchRate );
+
+		if ( dead > 0.0 ) {
+			if ( mag <= dead ) {
+				yawTurns = pitchTurns = 0.0;
+			} else {
+				const double k = ( mag - dead ) / mag;
+
+				yawTurns *= k;
+				pitchTurns *= k;
+			}
+		}
+	}
+
+	if ( in_gyromouse_debug->integer ) {
+		Com_Printf( "Pointer: up=% .2f % .2f % .2f  yaw=% .4f pitch=% .4f turns\n",
+			pointerUp[0], pointerUp[1], pointerUp[2], yawTurns, pitchTurns );
+	}
+
+	// turning left or tipping the end up moves the cursor left or up
+	pointerRemX -= (float)( yawTurns * in_pointer_yaw->value );
+	pointerRemY -= (float)( pitchTurns * in_pointer_pitch->value );
+
+	// the menu takes whole counts, so carry the remainder over
+	dx = (int)pointerRemX;
+	dy = (int)pointerRemY;
+	pointerRemX -= dx;
+	pointerRemY -= dy;
+
+	if ( dx || dy ) {
+		Com_QueueEvent( in_eventTime, SE_MOUSE, dx, dy, 0, NULL );
+	}
 }
 
 /*
@@ -1504,6 +2106,8 @@ void IN_Frame( void )
 
 	IN_ProcessSideButtons( );
 
+	IN_PollTouch( );
+
 	IN_RumbleFrame( );
 
 	// If not DISCONNECTED (main menu) or ACTIVE (in game), we're loading
@@ -1533,6 +2137,8 @@ void IN_Frame( void )
 	IN_ProcessEvents( );
 
 	IN_ProcessGyro( );
+
+	IN_ProcessPointer( );
 
 	// Set event time for next frame to earliest possible time an event could happen
 	in_eventTime = Sys_Milliseconds( );
@@ -1719,6 +2325,22 @@ static void IN_RumbleTest_f( void )
 
 /*
 ===============
+IN_ToggleGyro_f
+===============
+*/
+static void IN_ToggleGyro_f( void )
+{
+	if ( in_gyromouse->integer ) {
+		Cvar_Set( "in_gyromouse", "0" );
+		Com_Printf( "gyro disabled\n" );
+	} else {
+		Cvar_Set( "in_gyromouse", "1" );
+		Com_Printf( "gyro enabled\n" );
+	}
+}
+
+/*
+===============
 IN_Init
 ===============
 */
@@ -1739,6 +2361,7 @@ void IN_Init( void *windowData )
 	if (!in_mouse) // HACK: check if this wasn't already called
 	{
 		Cmd_AddCommand( "showosk", IN_ShowOSK_f );
+		Cmd_AddCommand( "togglegyro", IN_ToggleGyro_f );
 		Cmd_AddCommand( "rumbletest", IN_RumbleTest_f );
 	}
 
@@ -1748,13 +2371,20 @@ void IN_Init( void *windowData )
 	in_mouse = Cvar_Get( "in_mouse", "1", CVAR_ARCHIVE );
 	in_nograb = Cvar_Get( "in_nograb", "0", CVAR_ARCHIVE );
 
+	// 1 if the menus have bars at the sides on a wide screen, 0 if they are stretched across it
+	in_touchBias = Cvar_Get( "in_touchBias", "1", CVAR_ARCHIVE );
+	SDL_SetHint( "SDL_TOUCH_MOUSE_EVENTS", "0" );
+	in_touchDebug = Cvar_Get( "in_touchDebug", "0", 0 );
+	hidInitializeTouchScreen( );
+
 	in_gyromouse = Cvar_Get( "in_gyromouse", "0", CVAR_ARCHIVE );
 	in_gyromouse_debug = Cvar_Get( "in_gyromouse_debug", "0", CVAR_ARCHIVE );
-	in_gyromouse_yaw_axis = Cvar_Get( "in_gyromouse_yaw_axis", "0", CVAR_ARCHIVE );
-	in_gyromouse_pitch = Cvar_Get( "in_gyromouse_pitch", "-10.0", CVAR_ARCHIVE );
-	in_gyromouse_yaw = Cvar_Get( "in_gyromouse_yaw", "-20.0", CVAR_ARCHIVE );
+	in_gyromouse_yaw_axis = Cvar_Get( "in_gyromouse_yaw_axis", "2", CVAR_ARCHIVE );
+	in_gyromouse_pitch = Cvar_Get( "in_gyromouse_pitch", "-24.0", CVAR_ARCHIVE );
+	in_gyromouse_yaw = Cvar_Get( "in_gyromouse_yaw", "-26.0", CVAR_ARCHIVE );
 	in_gyromouse_pitch_ui = Cvar_Get( "in_gyromouse_pitch_ui", "0.0", CVAR_ARCHIVE );
 	in_gyromouse_yaw_ui = Cvar_Get( "in_gyromouse_yaw_ui", "0.0", CVAR_ARCHIVE );
+	in_gyromouse_deadzone = Cvar_Get( "in_gyromouse_deadzone", "0.005", CVAR_ARCHIVE );
 
 	in_joystick = Cvar_Get( "in_joystick", "1", CVAR_ARCHIVE|CVAR_LATCH );
 	in_joystickThreshold = Cvar_Get( "joy_threshold", "0.15", CVAR_ARCHIVE );
@@ -1772,6 +2402,16 @@ void IN_Init( void *windowData )
 	IN_InitJoystick( );
 
 	IN_InitGyro( );
+
+	in_pointer = Cvar_Get( "in_pointer", "0", CVAR_ARCHIVE );
+	in_pointer_yaw = Cvar_Get( "in_pointer_yaw", "10400", CVAR_ARCHIVE );
+	in_pointer_pitch = Cvar_Get( "in_pointer_pitch", "10400", CVAR_ARCHIVE );
+	in_pointer_pitch_axis = Cvar_Get( "in_pointer_pitch_axis", "0", CVAR_ARCHIVE );
+	in_pointer_deadzone = Cvar_Get( "in_pointer_deadzone", "0.01", CVAR_ARCHIVE );
+	if ( !pointerCmdAdded ) {
+		Cmd_AddCommand( "togglepointer", IN_TogglePointer_f );
+		pointerCmdAdded = qtrue;
+	}
 
 	padInitializeDefault( &sidePad );
 

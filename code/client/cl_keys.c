@@ -1143,6 +1143,7 @@ static const struct { const char *key; const char *cmd; } switchPadBinds[] = {
 	{ "PAD0_BACK",            "+scores" },
 	{ "PAD0_START",           "togglemenu" },
 	{ "PAD0_LEFTSHOULDER",    "+movedown" },
+	{ "PAD0_RIGHTSHOULDER",   "togglegyro" },
 	{ "PAD0_DPAD_UP",         "+zoom" },
 	{ "PAD0_DPAD_LEFT",       "weapprev" },
 	{ "PAD0_DPAD_RIGHT",      "weapnext" },
@@ -1197,6 +1198,15 @@ static void Key_SwitchPadBinds_f( void ) {
 		// The original game wrote in_joystick 0 into its configs, which would
 		// keep the controller from ever being opened.
 		Cvar_Set( "in_joystick", "1" );
+
+		// mouse and gyro aiming start out not inverted, whatever the config said
+		// (a negative m_pitch is the game's "invert mouse")
+		{
+			float pitch = fabsf( Cvar_VariableValue( "m_pitch" ) );
+
+			Cvar_SetValue( "m_pitch", pitch > 0.0f ? pitch : 0.022f );
+		}
+
 		Cvar_Set( "nx_padbinds", "1" );
 	}
 }

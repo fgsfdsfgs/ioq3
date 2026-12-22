@@ -444,6 +444,10 @@ static void CL_AimAssistUpdate( void ) {
 	if ( mode <= 0 ) {
 		return;
 	}
+	// no aim assist while gyro aiming is on
+	if ( Cvar_VariableIntegerValue( "in_gyromouse" ) ) {
+		return;
+	}
 	if ( in_kbmActive || cl.mouseDx[0] || cl.mouseDx[1] || cl.mouseDy[0] || cl.mouseDy[1] ) {
 		return;
 	}
@@ -714,8 +718,12 @@ void CL_JoystickEvent( int axis, int value, int time ) {
 CL_JoystickMove
 =================
 */
+// how much the joystick look speed is multiplied by while zoomed in
+static cvar_t	*j_zoomScale;
+
 void CL_JoystickMove( usercmd_t *cmd ) {
 	float	anglespeed;
+	float	lookScale;
 
 	float yaw     = j_yaw->value     * cl.joystickAxis[j_yaw_axis->integer];
 	float right   = j_side->value    * cl.joystickAxis[j_side_axis->integer];
@@ -733,19 +741,22 @@ void CL_JoystickMove( usercmd_t *cmd ) {
 		anglespeed = 0.001 * cls.frametime;
 	}
 
+	// the game lowers cgameSensitivity below 1 while zoomed in
+	lookScale = ( cl.cgameSensitivity < 0.999f ) ? Com_Clamp( 0.0f, 1.0f, j_zoomScale->value ) : 1.0f;
+
 	if ( !in_strafe.active ) {
-		cl.viewangles[YAW] += anglespeed * yaw;
+		cl.viewangles[YAW] += anglespeed * yaw * lookScale;
 		cmd->rightmove = ClampChar( cmd->rightmove + (int)right );
 	} else {
-		cl.viewangles[YAW] += anglespeed * right;
+		cl.viewangles[YAW] += anglespeed * right * lookScale;
 		cmd->rightmove = ClampChar( cmd->rightmove + (int)yaw );
 	}
 
 	if ( in_mlooking ) {
-		cl.viewangles[PITCH] += anglespeed * forward;
+		cl.viewangles[PITCH] += anglespeed * forward * lookScale;
 		cmd->forwardmove = ClampChar( cmd->forwardmove + (int)pitch );
 	} else {
-		cl.viewangles[PITCH] += anglespeed * pitch;
+		cl.viewangles[PITCH] += anglespeed * pitch * lookScale;
 		cmd->forwardmove = ClampChar( cmd->forwardmove + (int)forward );
 	}
 
@@ -757,6 +768,10 @@ void CL_JoystickMove( usercmd_t *cmd ) {
 CL_MouseMove
 =================
 */
+
+// gyro aiming, in fractional mouse counts, filled in by the input code and
+// added to the next mouse move so slow movements aren't rounded away
+float cl_gyroX = 0.0f, cl_gyroY = 0.0f;
 
 void CL_MouseMove(usercmd_t *cmd)
 {
@@ -777,6 +792,10 @@ void CL_MouseMove(usercmd_t *cmd)
 	cl.mouseIndex ^= 1;
 	cl.mouseDx[cl.mouseIndex] = 0;
 	cl.mouseDy[cl.mouseIndex] = 0;
+
+	mx += cl_gyroX;
+	my += cl_gyroY;
+	cl_gyroX = cl_gyroY = 0.0f;
 
 	if (mx == 0.0f && my == 0.0f)
 		return;
@@ -1333,6 +1352,7 @@ void CL_InitInput( void ) {
 	cl_aimAssistAngle = Cvar_Get ("cl_aimAssistAngle", "15", CVAR_ARCHIVE);
 	cl_aimAssistStrength = Cvar_Get ("cl_aimAssistStrength", "0.5", CVAR_ARCHIVE);
 	cl_aimAssistRange = Cvar_Get ("cl_aimAssistRange", "1550", CVAR_ARCHIVE);
+	j_zoomScale = Cvar_Get ("j_zoomScale", "0.5", CVAR_ARCHIVE);
 
 	cl_nodelta = Cvar_Get ("cl_nodelta", "0", 0);
 	cl_debugMove = Cvar_Get ("cl_debugMove", "0", 0);

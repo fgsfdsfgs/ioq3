@@ -7,7 +7,7 @@ A Nintendo Switch port of ioquake3 with controller improvements, aim assist and 
 1. On your SD card, create the folder `sd:/switch/quake3`.
 2. Copy `ioquake3nx.nro` into that folder.
 3. Copy your `baseq3` folder (containing `pak0.pk3`) into the same folder.
-4. If your `baseq3` folder came from a PC install, delete `baseq3/q3config.cfg` to fix any issues.
+4. Delete `baseq3/q3config.cfg` to fix any issues.
 5. Launch it from the Homebrew Menu, or from a forwarder.
 
 ```
@@ -22,46 +22,84 @@ To change joystick sensitivity, use the commands:
 
 - `/j_pitch (0.005 default)` - Vertical sensitivity
 - `/j_yaw (-0.0065 default)` - Horizontal sensitivity
-
+- `/joy_threshold (0.15 default)` - Joystick deadzone
 
 ## What's new in this fork
 
-- **Aim assist:** a gentle pull toward enemies near your crosshair. Off by default; press right Joy-Con SR to toggle it.
-- **180° turn:** spins you around smoothly. Press right Joy-Con SL.
-- **Joy-Con side buttons:** SL and SR work as bindable buttons (detached Joy-Cons only).
-- **Damage rumble:** your controller rumbles when you take damage, harder for bigger hits.
-- **Straighter walking:** the left stick snaps to straight lines, so you stop drifting off ledges.
+- **Aim assist:** gentle pull toward enemies near your crosshair. Off by default; toggle with right Joy-Con SR. Disabled while gyro aiming is on.
+- **180° turn:** spins you around smoothly. Bound to right Joy-Con SL.
+- **Gyro aiming:** aim by moving the controller. Toggle with R while in a match.
+- **Touchscreen and Joy-Con pointer:** tap the menus, or point the right Joy-Con at them like a Wii remote.
+- **Improved menu and console text navigation:** X to backspace, B for space, left/right text navigation.
+- **Joy-Con side buttons**
+- **Damage rumble**
+- **Straighter walking:** stop drifting off ledges.
 - **Automatic resolution:** 720p handheld, 1080p docked.
-- **Crash fixes:** no more error when quitting after using the on-screen keyboard, plus a crash on q3tourney2.
-- **Upstream fixes:** security, stability and rendering fixes from ioquake3.
+- **Crash and bugfixes**
+- **Upstream fixes**
 
-## New commands
+## Menu and console controls
+
+| Button | Menus | Console |
+|---|---|---|
+| D-pad | Move highlight | Left/right move the cursor, up/down go through earlier commands |
+| A | Enter | Enter |
+| B | Back | Space |
+| X | Backspace | Backspace |
+| L | On-screen keyboard | On-screen keyboard |
+| R | Toggle Joy-Con pointer | |
+| ZR | Left click | |
+| ZL / ZR or left stick up/down | | Scroll the log |
+
+Holding D-pad, X or B repeats. Open the console with Y in menus, or D-pad down in a match. Close it with Y.
+
+## Gyro, touch and pointer
+
+- **Gyro:** off by default; turn on with `in_gyromouse 1` or press R in a match. Works handheld, on a Pro Controller and on detached Joy-Cons. Left/right follows the direction you point; up/down follows the Invert Mouse setting (off by default).
+- **Touchscreen:** tap menu items; the click happens when you lift your finger. Does nothing during a match. If taps land to one side, set `in_touchBias 0`.
+- **Joy-Con pointer:** with the right Joy-Con detached, hold it buttons-up and wave it at the screen to move the menu cursor. Toggle with R in menus, click with ZR. Menus only.
+
+## Commands
 
 | Command | Default bind | What it does |
 |---|---|---|
-| `toggleaimassist` | `AUX16` (right Joy-Con SR) | Turns aim assist on or off and tells you which |
+| `toggleaimassist` | `AUX16` (right Joy-Con SR) | Toggles aim assist |
 | `turn180` | `AUX15` (right Joy-Con SL) | Spins you around 180° |
-| `rumbletest [damage]` | none | Plays the damage rumble so you can feel it, for example `rumbletest 50` |
+| `togglegyro` | R | Toggles gyro aiming |
+| `togglepointer` | R, in menus | Toggles the Joy-Con pointer |
+| `rumbletest [damage]` | | Plays the damage rumble, for example `rumbletest 50` |
 
-## New settings (cvars)
+Side buttons are named `AUX13` (left SL), `AUX14` (left SR), `AUX15` (right SL) and `AUX16` (right SR).
 
-Set these in the console or in `autoexec.cfg`.
+## Settings (cvars)
+
+Set these in the console or in `autoexec.cfg` in `baseq3`.
 
 | Cvar | Default | What it does |
 |---|---|---|
 | `cl_aimAssist` | `0` | `0` off, `1` always, `2` only while zoomed |
-| `cl_aimAssistAngle` | `15` | How wide the aim assist cone is, in degrees (max 45) |
-| `cl_aimAssistStrength` | `0.5` | How hard it pulls, from 0 to 1 |
-| `cl_aimAssistRange` | `1550` | How far away it works (128 to 4096). Strength begins to fall off at half this distance |
-| `cl_turn180time` | `150` | How long the 180° turn takes in ms (`0` = instant) |
-| `in_joystickSnap` | `15` | How strongly the left stick snaps to straight lines in degrees (`0` = off) |
-| `in_rumble` | `1` | How strong the damage rumble is, from 0 to 1 (`0` = off) |
+| `cl_aimAssistAngle` | `15` | Cone width in degrees (max 45) |
+| `cl_aimAssistStrength` | `0.5` | Pull strength, 0 to 1 |
+| `cl_aimAssistRange` | `1550` | Range (128 to 4096); strength fades from half this distance |
+| `cl_turn180time` | `150` | Turn time in ms (`0` = instant) |
+| `in_joystickSnap` | `15` | Left stick snap-to-straight in degrees (`0` = off) |
+| `in_rumble` | `1` | Damage rumble strength, 0 to 1 |
+| `j_zoomScale` | `0.5` | Right stick look speed while zoomed (`1` = no change) |
+| `in_gyromouse` | `0` | `1` turns gyro aiming on |
+| `in_gyromouse_yaw` | `-26` | Left/right speed (flip the sign to invert) |
+| `in_gyromouse_pitch` | `-24` | Up/down speed (flip the sign to invert) |
+| `in_gyromouse_yaw_axis` | `2` | `2` follows where you point; `0` or `1` use a fixed controller axis |
+| `in_gyromouse_deadzone` | `0.005` | Ignores resting drift; raise it if the view creeps |
+| `in_touchBias` | `1` | Set to `0` if touch taps land off to one side |
+| `in_pointer` | `0` | `1` turns the Joy-Con pointer on |
+| `in_pointer_yaw` / `in_pointer_pitch` | `10400` | Pointer speed (flip the sign to invert) |
+| `in_pointer_deadzone` | `0.01` | Ignores slow drift |
 
-On servers with `sv_pure 1`, aim assist and the 180° turn ignore the settings above and use fixed values instead: 15° cone, 0.5 strength, 1200 range, and a turn time of at least 200 ms. Your own settings apply everywhere else, including servers with `sv_pure 0`.
+On servers with `sv_pure 1`, aim assist and the 180° turn use fixed values instead: 15° cone, 0.5 strength, 1200 range and a turn time of at least 200 ms.
 
 ### For server admins
 
-Servers can override these settings for players using this build by adding keys to the serverinfo, for example in `server.cfg`:
+Override aim assist for players using this build by adding keys to the serverinfo, for example in `server.cfg`. Keys you leave out use the defaults above.
 
 ```
 sets sv_aimAssist 0           // 0 off, 1 always, 2 only while zoomed
@@ -71,22 +109,10 @@ sets sv_aimAssistRange 800
 sets sv_turn180time -1        // -1 disables turn180, 0 is instant, otherwise ms
 ```
 
-Any key you leave out falls back to the defaults above. Other clients ignore these keys.
 
-## Optional autoexec
 
-The side-button binds above are built in, so you only need an `autoexec.cfg` to change them or to set cvars. Save it as `autoexec.cfg` inside `sd:/switch/quake3/baseq3/`. It runs every time the game starts.
+# Original README.md:
 
-```
-// start with aim assist on (it starts off by default)
-set cl_aimAssist 1
-
-// side buttons (these are the defaults)
-bind AUX16 toggleaimassist
-bind AUX15 turn180
-```
-
-Side buttons are named `AUX13` (left SL), `AUX14` (left SR), `AUX15` (right SL) and `AUX16` (right SR). Change the binds to whichever you prefer.
 
 
 
